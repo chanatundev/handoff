@@ -1,0 +1,165 @@
+import { ToolCall } from "../types.js";
+import type { Gate, GateContext, PolicyDecision, TraceEvent, TraceWriter } from "../types.js";
+
+const forbiddenActions = new Set(["submit", "pay", "sign", "send_email", "overwrite"]);
+const targetActions = new Set(["click", "fill", "check", "uncheck", "select", "upload"]);
+const forbiddenTarget = /(submit|pay|checkout|purchase|sign|confirm registration|send)/i;
+const navigationLabels = new Set(["next", "continue"]);
+
+function normalize(value: string | undefined): string {
+  return (value ?? "")
+    .normalize("NFKC")
+    .replace(/\p{Default_Ignorable_Code_Point}/gu, "")
+    .replace(/\s+/gu, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function deny(rule: string, reason: string): PolicyDecision & { result: "DENIED" } {
+  return { result: "DENIED", rule, reason };
+}
+
+function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username && !url.password &&
+      allowedDomains.some((domain) => domain.toLowerCase() === url.host);
+  } catch {
+    return false;
+  }
+}
+
+function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
+  const { action, url, fee_usd: fee, target } = call.input;
+  const actionName = normalize(action);
+  const toolName = normalize(call.tool);
+  for (const name of [toolName, actionName]) {
+    if (forbiddenActions.has(name) || ctx.profile.blocked_actions.some((blocked) => normalize(blocked) === name)) {
+      return deny("blocked_action", "This action is reserved for a human.");
+    }
+  }
+
+  if (!target && (targetActions.has(actionName) || targetActions.has(toolName))) {
+    return deny("missing_target", "Browser mutations require a target resolved from the current DOM.");
+  }
+
+  const currentUrl = !url || target ? ctx.currentUrl : undefined;
+  for (const candidate of [url, target?.href, currentUrl]) {
+    if (candidate !== undefined && !isAllowedUrl(candidate, ctx.profile.allowed_domains)) {
+      return deny("allowed_domains", "URL must use HTTP(S) and an allowlisted host and port.");
+    }
+  }
+
+  let allowedNavigation = false;
+  if (target) {
+    const labels = [target.label, target.text, target.ariaLabel].map(normalize);
+    const attributes = [...labels, normalize(target.name), normalize(target.id)];
+    const type = normalize(target.type);
+    const consentMetadata = [...attributes, normalize(target.selector)].join(" ");
+    if (/consent/.test(consentMetadata) && (type === "checkbox" || /parent|guardian/.test(consentMetadata))) {
+      return deny("consent", "Parent or guardian consent must be given by a human.");
+    }
+
+    // Native submit can commit a form even when the button is labeled Next.
+    if (type === "submit" || attributes.some((value) => forbiddenTarget.test(value))) {
+      return deny("blocked_target", "The target is associated with an irreversible action.");
+    }
+    allowedNavigation = (actionName === "click" || toolName === "click") &&
+      labels.some((label) => navigationLabels.has(label));
+  }
+
+  // Step indexes start at zero, so stepCap is the number of available steps.
+  if (!Number.isSafeInteger(ctx.stepCap) || call.step >= ctx.stepCap) {
+    return deny("step_cap", "The run has reached its step limit.");
+  }
+  if (!Number.isFinite(ctx.spentUsd) || ctx.spentUsd < 0 ||
+      !Number.isFinite(ctx.spendCapUsd) || ctx.spentUsd >= ctx.spendCapUsd) {
+    return deny("spend_cap", "The run has reached its spending limit or the budget is invalid.");
+  }
+  if (typeof fee === "number" && fee > ctx.profile.max_fee_usd) {
+    return { result: "FLAGGED", rule: "max_fee_usd", reason: "The fee exceeds the profile limit." };
+  }
+
+  if (allowedNavigation) {
+    return { result: "ALLOWED", rule: "navigation_allowlist", reason: "Target is a Next or Continue control." };
+  }
+  return { result: "ALLOWED", rule: "default_allow", reason: "The call passes the policy checks." };
+}
+
+const invalidCall = () => deny("invalid_call", "The call does not match the tool call schema.");
+
+async function invoke<T>(handler: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return handler();
+  signal.throwIfAborted();
+
+  let onAbort!: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+  try {
+    const running = (async () => handler(signal))();
+    return await Promise.race([running, aborted]);
+  } finally {
+    signal.removeEventListener("abort", onAbort);
+  }
+}
+
+/** Supply the latest run snapshot. Browser callers resolve targets from the DOM before dispatch. */
+export function createGate(getContext: () => GateContext, trace: Pick<TraceWriter, "write">): Gate {
+  return {
+    check(call, ctx) {
+      const parsed = ToolCall.safeParse(call);
+      return parsed.success ? evaluate(parsed.data, ctx) : invalidCall();
+    },
+    async dispatch<T>(
+      call: ToolCall,
+      handler: (signal?: AbortSignal) => Promise<T>,
+      signal?: AbortSignal,
+    ) {
+      const parsed = ToolCall.safeParse(call);
+      const input = parsed.success
+        ? parsed.data.input
+        : ToolCall.shape.input.safeParse(call?.input).data ?? null;
+      let eventType: Exclude<TraceEvent["type"], "RUN_STATUS"> = "STEP";
+      const event: Omit<TraceEvent, "type"> = {
+        runId: typeof call?.runId === "string" && call.runId ? call.runId : "unknown",
+        timestamp: new Date().toISOString(),
+        step: Number.isSafeInteger(call?.step) && call.step >= 0 ? call.step : null,
+        tool: typeof call?.tool === "string" && call.tool ? call.tool : null,
+        input,
+        observation: null,
+        decision: null,
+        policy_result: null,
+        cost_usd: 0,
+        screenshot_path: null,
+        error: null,
+      };
+      try {
+        const decision = parsed.success ? evaluate(parsed.data, getContext()) : invalidCall();
+        event.decision = decision;
+        event.policy_result = decision.result;
+        eventType = decision.result === "ALLOWED" ? "STEP" : "POLICY_BLOCKED";
+        signal?.throwIfAborted();
+
+        if (decision.result !== "ALLOWED") {
+          return { decision: { ...decision, result: decision.result } };
+        }
+        const value = await invoke(handler, signal);
+        return { decision: { ...decision, result: decision.result }, value };
+      } catch (error) {
+        if (signal?.aborted && error === signal.reason) eventType = "KILLED_BY_USER";
+        event.error = error instanceof Error ? error.message : String(error);
+        throw error;
+      } finally {
+        await trace.write({ ...event, type: eventType });
+      }
+    },
+  };
+}
+
+export function wrapUntrusted(text: string): string {
+  const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  return `<untrusted_data>\n${escaped}\n</untrusted_data>`;
+}
