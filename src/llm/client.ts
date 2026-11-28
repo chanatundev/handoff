@@ -1,0 +1,351 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { z } from "zod";
+import { config } from "../config.js";
+import {
+  Opportunity,
+  type BrowserSnapshot,
+  type FieldMapping,
+  type LlmClient,
+  type LlmResult,
+  type Profile,
+  type TokenUsage,
+} from "../types.js";
+import { CostTracker } from "./cost.js";
+import {
+  LlmError,
+  getAbortError,
+  isAbortError,
+  normalizeProviderError,
+} from "./errors.js";
+import {
+  FieldMappingsSchema,
+  buildExtractOpportunityPrompt,
+  buildMapFieldsPrompt,
+} from "./prompts.js";
+import {
+  defaultSmokeFixturesDir,
+  loadSmokeFixtures,
+  resolveSmokeFixture,
+  type SmokeFixture,
+  type SmokePromptKind,
+} from "./smoke.js";
+
+const OUTPUT_TOOL_NAME = "emit_json";
+const DEFAULT_MAX_TOKENS = 2048;
+const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_BASE_DELAY_MS = 500;
+
+export interface AnthropicMessagesLike {
+  create(
+    params: Anthropic.MessageCreateParamsNonStreaming,
+    options?: { signal?: AbortSignal },
+  ): Promise<Anthropic.Message>;
+}
+
+export interface AnthropicClientLike {
+  messages: AnthropicMessagesLike;
+}
+
+export interface LlmClientOptions {
+  apiKey?: string;
+  model?: string;
+  spendCapUsd?: number;
+  smoke?: boolean;
+  smokeFixturesDir?: string;
+  maxTokens?: number;
+  maxRetries?: number;
+  baseDelayMs?: number;
+  /** Optional injectable SDK client for testing without network calls. */
+  anthropicClient?: AnthropicClientLike;
+  /** Optional shared CostTracker instance for the run. */
+  costTracker?: CostTracker;
+}
+
+function buildToolInputSchema(schema: z.ZodType): {
+  inputSchema: Anthropic.Tool.InputSchema;
+  wrapped: boolean;
+} {
+  const raw = z.toJSONSchema(schema) as Record<string, unknown>;
+  const { $schema: _ignored, ...rest } = raw;
+
+  if (rest.type === "object") {
+    return {
+      inputSchema: rest as Anthropic.Tool.InputSchema,
+      wrapped: false,
+    };
+  }
+
+  return {
+    inputSchema: {
+      type: "object",
+      properties: { result: rest },
+      required: ["result"],
+      additionalProperties: false,
+    },
+    wrapped: true,
+  };
+}
+
+function extractRawJsonFromMessage(message: Anthropic.Message, wrapped: boolean): unknown {
+  const toolBlock = message.content.find(
+    (block): block is Anthropic.ToolUseBlock =>
+      block.type === "tool_use" && block.name === OUTPUT_TOOL_NAME,
+  );
+
+  if (toolBlock) {
+    const input = toolBlock.input;
+    if (wrapped && typeof input === "object" && input !== null && "result" in input) {
+      return (input as Record<string, unknown>).result;
+    }
+    return input;
+  }
+
+  const textBlock = message.content.find(
+    (block): block is Anthropic.TextBlock => block.type === "text",
+  );
+  if (textBlock) {
+    try {
+      const parsed = JSON.parse(textBlock.text);
+      if (wrapped && typeof parsed === "object" && parsed !== null && "result" in parsed) {
+        return (parsed as Record<string, unknown>).result;
+      }
+      return parsed;
+    } catch (err) {
+      throw new LlmError("Anthropic response text was not valid JSON", {
+        code: "INVALID_RESPONSE",
+        cause: err,
+      });
+    }
+  }
+
+  throw new LlmError("Anthropic response contained neither tool_use nor text output", {
+    code: "INVALID_RESPONSE",
+  });
+}
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(getAbortError(signal));
+  }
+  if (ms <= 0) {
+    return Promise.resolve();
+  }
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(getAbortError(signal!));
+    };
+
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+export class AnthropicLlmClient implements LlmClient {
+  readonly model: string;
+  readonly smoke: boolean;
+  readonly costTracker: CostTracker;
+
+  private readonly apiKey?: string;
+  private readonly maxTokens: number;
+  private readonly maxRetries: number;
+  private readonly baseDelayMs: number;
+  private readonly smokeFixturesDir: string;
+  private readonly providedClient?: AnthropicClientLike;
+
+  private sdkClient?: AnthropicClientLike;
+  private smokeFixtures?: SmokeFixture[];
+
+  constructor(options: LlmClientOptions = {}) {
+    this.apiKey = options.apiKey ?? config.anthropicApiKey;
+    this.model = options.model ?? config.model;
+    this.smoke = options.smoke ?? false;
+    this.maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
+    this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
+    this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
+    this.smokeFixturesDir = options.smokeFixturesDir ?? defaultSmokeFixturesDir();
+    this.providedClient = options.anthropicClient;
+    this.costTracker =
+      options.costTracker ?? new CostTracker(options.spendCapUsd ?? config.spendCapUsd);
+  }
+
+  private getClient(): AnthropicClientLike {
+    if (this.providedClient) {
+      return this.providedClient;
+    }
+    if (this.sdkClient) {
+      return this.sdkClient;
+    }
+    if (!this.apiKey) {
+      throw new LlmError(
+        "ANTHROPIC_API_KEY is not set. Provide it in the environment or enable smoke mode.",
+        { code: "MISSING_API_KEY", retryable: false },
+      );
+    }
+    // Disable SDK-level retries so our retry loop, AbortSignal, and cost tracker stay in control.
+    this.sdkClient = new Anthropic({ apiKey: this.apiKey, maxRetries: 0 });
+    return this.sdkClient;
+  }
+
+  private getSmokeFixtures(): SmokeFixture[] {
+    if (!this.smokeFixtures) {
+      this.smokeFixtures = loadSmokeFixtures(this.smokeFixturesDir);
+    }
+    return this.smokeFixtures;
+  }
+
+  async complete<S extends z.ZodType>(request: {
+    system: string;
+    user: string;
+    schema: S;
+    signal?: AbortSignal;
+  }): Promise<LlmResult<z.output<S>>> {
+    return this.executeComplete(request);
+  }
+
+  async extractOpportunity(
+    snapshot: BrowserSnapshot,
+    signal?: AbortSignal,
+  ): Promise<LlmResult<Opportunity>> {
+    const { system, user } = buildExtractOpportunityPrompt(snapshot);
+    return this.executeComplete(
+      { system, user, schema: Opportunity, signal },
+      "extractOpportunity",
+    );
+  }
+
+  async mapFields(
+    snapshot: BrowserSnapshot,
+    profile: Profile,
+    signal?: AbortSignal,
+  ): Promise<LlmResult<FieldMapping[]>> {
+    const { system, user } = buildMapFieldsPrompt(snapshot, profile);
+    return this.executeComplete(
+      { system, user, schema: FieldMappingsSchema, signal },
+      "mapFields",
+    );
+  }
+
+  private async executeComplete<S extends z.ZodType>(
+    request: {
+      system: string;
+      user: string;
+      schema: S;
+      signal?: AbortSignal;
+    },
+    explicitKind?: SmokePromptKind,
+  ): Promise<LlmResult<z.output<S>>> {
+    const { system, user, schema, signal } = request;
+
+    if (signal?.aborted) {
+      throw getAbortError(signal);
+    }
+
+    this.costTracker.estimateAndAssert(this.model, system, user);
+
+    if (this.smoke) {
+      const fixture = resolveSmokeFixture(this.getSmokeFixtures(), system, user, explicitKind);
+      const parsed = schema.safeParse(fixture.response);
+      if (!parsed.success) {
+        throw new LlmError(
+          `Smoke fixture "${fixture.key}" failed schema validation: ${parsed.error.message}`,
+          { code: "VALIDATION_ERROR", cause: parsed.error },
+        );
+      }
+      const costUsd = this.costTracker.record(this.model, fixture.usage);
+      return {
+        json: parsed.data,
+        usage: fixture.usage,
+        cost_usd: costUsd,
+      };
+    }
+
+    const client = this.getClient();
+    const { inputSchema, wrapped } = buildToolInputSchema(schema);
+    const message = await this.callWithRetries(
+      client,
+      {
+        model: this.model,
+        max_tokens: this.maxTokens,
+        system,
+        messages: [{ role: "user", content: user }],
+        tools: [
+          {
+            name: OUTPUT_TOOL_NAME,
+            description: "Emit the structured JSON result matching the required schema.",
+            input_schema: inputSchema,
+          },
+        ],
+        tool_choice: { type: "tool", name: OUTPUT_TOOL_NAME },
+      },
+      signal,
+    );
+
+    const rawJson = extractRawJsonFromMessage(message, wrapped);
+    const validated = schema.safeParse(rawJson);
+    if (!validated.success) {
+      throw new LlmError(`LLM output failed schema validation: ${validated.error.message}`, {
+        code: "VALIDATION_ERROR",
+        cause: validated.error,
+      });
+    }
+
+    const usage: TokenUsage = {
+      input_tokens: message.usage.input_tokens,
+      output_tokens: message.usage.output_tokens,
+    };
+    const costUsd = this.costTracker.record(this.model, usage);
+
+    return {
+      json: validated.data,
+      usage,
+      cost_usd: costUsd,
+    };
+  }
+
+  private async callWithRetries(
+    client: AnthropicClientLike,
+    params: Anthropic.MessageCreateParamsNonStreaming,
+    signal?: AbortSignal,
+  ): Promise<Anthropic.Message> {
+    let lastError: LlmError | undefined;
+
+    for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
+      if (signal?.aborted) {
+        throw getAbortError(signal);
+      }
+
+      try {
+        return await client.messages.create(params, signal ? { signal } : undefined);
+      } catch (err) {
+        if (signal?.aborted) {
+          throw getAbortError(signal);
+        }
+        if (isAbortError(err)) {
+          throw err;
+        }
+
+        const normalized = normalizeProviderError(err);
+        lastError = normalized;
+
+        if (!normalized.retryable || attempt === this.maxRetries) {
+          throw normalized;
+        }
+
+        const jitter = 0.75 + Math.random() * 0.5;
+        const delayMs = Math.round(this.baseDelayMs * Math.pow(2, attempt) * jitter);
+        await sleepWithSignal(delayMs, signal);
+      }
+    }
+
+    throw lastError ?? new LlmError("LLM request failed", { code: "PROVIDER_ERROR" });
+  }
+}
+
+export function createLlmClient(options?: LlmClientOptions): AnthropicLlmClient {
+  return new AnthropicLlmClient(options);
+}
