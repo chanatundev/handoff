@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>Handoff Console</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <strong>Handoff</strong>
+      <select id="run-select" aria-label="Run"></select>
+    </div>
+    <div id="status" class="status" data-status="idle" role="status">
+      <span class="status-icon" aria-hidden="true">○</span>
+      <span class="status-text">Waiting for a run</span>
+    </div>
+    <dl class="stats">
+      <div><dt>LLM cost</dt><dd id="cost">$0.0000</dd></div>
+      <div><dt>Tokens in / out</dt><dd id="tokens">0 / 0</dd></div>
+      <div><dt>Blocked</dt><dd id="blocked-count">0</dd></div>
+    </dl>
+    <button id="kill" class="kill" type="button" disabled>
+      <span class="kill-label">KILL SWITCH</span>
+      <span id="kill-hint" class="kill-hint">No active run</span>
+    </button>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden></div>
+
+  <main class="layout">
+    <section class="panel timeline-panel" aria-labelledby="timeline-title">
+      <div class="panel-head">
+        <h2 id="timeline-title">Timeline</h2>
+        <span id="event-count" class="muted"></span>
+        <button id="replay-toggle" class="btn" type="button" hidden>Replay run</button>
+      </div>
+      <div id="replay-bar" class="replay-bar" hidden>
+        <button id="prev" class="btn" type="button">‹ Prev</button>
+        <button id="play" class="btn btn-primary" type="button">▶ Play</button>
+        <button id="next" class="btn" type="button">Next ›</button>
+        <input id="scrub" type="range" min="1" max="1" value="1" aria-label="Replay position">
+        <span id="position" class="mono"></span>
+      </div>
+      <div id="timeline-scroll" class="scroll">
+        <p id="empty" class="empty">No events yet.</p>
+        <ol id="timeline" class="timeline"></ol>
+      </div>
+    </section>
+
+    <section class="panel view-panel" aria-label="Run output">
+      <div class="panel-head">
+        <div class="tabs">
+          <button id="tab-shot" class="tab" type="button" aria-pressed="true">Latest screenshot</button>
+          <button id="tab-card" class="tab" type="button" aria-pressed="false" disabled>Handoff Card</button>
+        </div>
+        <span id="shot-caption" class="muted mono"></span>
+      </div>
+      <div id="shot-view" class="shot-view">
+        <img id="shot" alt="Browser screenshot from the latest step" hidden>
+        <div id="shot-empty" class="empty">No screenshot yet.</div>
+      </div>
+      <div id="card-view" class="scroll card-view" hidden></div>
+    </section>
+  </main>
+</body>
+</html>
