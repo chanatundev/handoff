@@ -1,3 +1,4 @@
+import { addAbortListener } from 'node:events';
 import Database from 'better-sqlite3';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -27,7 +28,12 @@ export class TraceStore implements TraceWriter {
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k,redact(v)]));
       return value;
     };
-    const safe = EventSchema.parse({ ...parsed, input: redact(parsed.input), observation: redact(parsed.observation) });
+    const safe = EventSchema.parse({
+      ...parsed,
+      input: redact(parsed.input),
+      observation: redact(parsed.observation),
+      error: redact(parsed.error),
+    });
     const json = JSON.stringify(safe);
     this.db.transaction(() => {
       this.db.prepare('INSERT OR IGNORE INTO runs (run_id) VALUES (?)').run(safe.runId);
@@ -46,9 +52,15 @@ export class TraceStore implements TraceWriter {
   subscribe(runId: string, cb: (event: TraceEvent) => void, signal?: AbortSignal): () => void {
     if (signal?.aborted) return () => {};
     const listeners = this.listeners.get(runId) ?? new Set();
-    listeners.add(cb); this.listeners.set(runId, listeners);
-    const unsubscribe = () => { listeners.delete(cb); if (!listeners.size) this.listeners.delete(runId); signal?.removeEventListener('abort', unsubscribe); };
-    signal?.addEventListener('abort', unsubscribe, { once: true });
+    const listener = (event: TraceEvent) => cb(event);
+    listeners.add(listener);
+    this.listeners.set(runId, listeners);
+    const unsubscribe = () => {
+      if (!listeners.delete(listener)) return;
+      if (!listeners.size) this.listeners.delete(runId);
+      abortListener?.[Symbol.dispose]();
+    };
+    const abortListener = signal ? addAbortListener(signal, unsubscribe) : undefined;
     return unsubscribe;
   }
 }

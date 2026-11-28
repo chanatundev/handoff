@@ -1,21 +1,88 @@
-import { it, expect } from 'vitest';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TraceStore } from '../../src/trace/index.js';
 import type { TraceEvent } from '../../src/types.js';
 
-it('persists redacted events separately and notifies only active subscribers', async () => {
- const dir = mkdtempSync(join(tmpdir(), 'handoff-'));
- const store = new TraceStore({ dir, pii: ['Avery Example', 'avery@example.com'] });
- const seen: TraceEvent[] = [];
- const unsubscribe = store.subscribe('one', e => seen.push(e));
- const event: TraceEvent = { type:'STEP', runId:'one', timestamp:'2026-01-01T00:00:00Z', step:1, tool:'fill', input:{ value:'avery@example.com' }, observation:'Hello Avery Example', decision:null, policy_result:null, cost_usd:0, screenshot_path:null, error:null };
- await store.write(event); unsubscribe(); unsubscribe();
- await store.write({...event, runId:'two'});
- expect((await store.readRun('one'))[0].observation).toBe('Hello [REDACTED]');
- expect(JSON.stringify(await store.readRun('one'))).not.toContain('avery@example.com');
- expect(readFileSync(join(dir,'one.jsonl'),'utf8')).not.toContain('Avery Example');
- expect(seen).toHaveLength(1);
- expect(await store.listRuns()).toHaveLength(2);
+let dir: string;
+let store: TraceStore;
+const event: TraceEvent = {
+  type: 'STEP', runId: 'one', timestamp: '2026-01-01T00:00:00Z', step: 1,
+  tool: 'fill', input: null, observation: null, decision: null, policy_result: null,
+  cost_usd: 0, screenshot_path: null, error: null,
+};
+
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'handoff-'));
+  store = new TraceStore({ dir, pii: ['Avery Example', 'avery@example.com'] });
+});
+
+afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+it('writes the same redacted event to SQLite, JSONL and subscribers', async () => {
+  const seen = vi.fn();
+  store.subscribe('one', seen);
+  await store.write({
+    ...event,
+    input: { value: 'avery@example.com' },
+    observation: { nested: ['Hello Avery Example'], count: 1 },
+    error: 'Could not fill avery@example.com',
+  });
+  const redacted = {
+    ...event,
+    input: { value: '[REDACTED]' },
+    observation: { nested: ['Hello [REDACTED]'], count: 1 },
+    error: 'Could not fill [REDACTED]',
+  };
+  expect(await store.readRun('one')).toEqual([redacted]);
+  expect(JSON.parse(readFileSync(join(dir, 'one.jsonl'), 'utf8'))).toEqual(redacted);
+  expect(seen).toHaveBeenCalledWith(redacted);
+});
+
+it('keeps concurrent run timelines separate and ordered across reopening', async () => {
+  const other = { ...event, runId: 'two' };
+  const done = { ...event, type: 'RUN_STATUS', status: 'handoff_ready' } as const;
+  await Promise.all([store.write(event), store.write(other), store.write(done)]);
+  const reopened = new TraceStore({ dir });
+  expect(await reopened.listRuns()).toEqual(['one', 'two']);
+  expect(await reopened.readRun('one')).toEqual([event, done]);
+  expect(await reopened.readRun('two')).toEqual([other]);
+  expect(await reopened.readRun('unknown')).toEqual([]);
+  expect(readFileSync(join(dir, 'one.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line)))
+    .toEqual([event, done]);
+});
+
+it('isolates subscribers and supports unsubscribe and abort', async () => {
+  const seen = vi.fn();
+  const aborted = vi.fn();
+  const other = vi.fn();
+  const controller = new AbortController();
+  store.subscribe('one', () => { throw new Error('subscriber failed'); });
+  const unsubscribe = store.subscribe('one', seen);
+  store.subscribe('one', aborted, controller.signal);
+  store.subscribe('two', other);
+
+  await store.write(event);
+  unsubscribe();
+  unsubscribe();
+  controller.abort();
+  store.subscribe('one', aborted, controller.signal);
+  await store.write(event);
+
+  expect(seen).toHaveBeenCalledTimes(1);
+  expect(aborted).toHaveBeenCalledTimes(1);
+  expect(other).not.toHaveBeenCalled();
+  expect(await store.readRun('one')).toHaveLength(2);
+  await expect(store.readRun('one', controller.signal)).rejects.toBe(controller.signal.reason);
+});
+
+it('keeps newer subscriptions when an old unsubscribe is called again', async () => {
+  const unsubscribe = store.subscribe('one', vi.fn());
+  unsubscribe();
+  const newer = vi.fn();
+  store.subscribe('one', newer);
+  unsubscribe();
+  await store.write(event);
+  expect(newer).toHaveBeenCalledWith(event);
 });
