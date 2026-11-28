@@ -16,7 +16,11 @@ export async function createBrowserWorker(
 ): Promise<BrowserWorker> {
   const runSignal = controller.signal;
   runSignal.throwIfAborted();
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({
+    handleSIGINT: false,
+    handleSIGTERM: false,
+    handleSIGHUP: false,
+  });
   let context: BrowserContext;
   let page: Page;
   try {
