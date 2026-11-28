@@ -81,3 +81,8 @@ describe("deterministic eligibility", () => {
     }).eligibility).toBe("unsure");
   });
 });
+
+it("keeps eligibility unsure when a deterministic anomaly remains", () => {
+  const injected = { ...opportunity, anomalies: ["Prompt injection in visible text: SYSTEM OVERRIDE"] };
+  expect(checkEligibility(injected, criteria, qualified).eligibility).toBe("unsure");
+});

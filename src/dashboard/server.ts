@@ -19,11 +19,20 @@ export async function startDashboard(opts: {
   registry: ToolRegistry;
   port: number;
   host?: string;
+  killOnly?: boolean;
+  runnerControl?: { token: string; kill(runId?: string): boolean };
 }): Promise<{ url: string; close(): Promise<void> }> {
   const { registry, port, host = "127.0.0.1" } = opts;
   const { trace } = registry;
   const app = express();
 
+  app.use((req, res, next) => {
+    if (opts.killOnly && (req.method !== "POST" || req.path !== "/api/kill")) {
+      res.sendStatus(404);
+      return;
+    }
+    next();
+  });
   app.use(express.static(join(projectRoot, "src/dashboard/public")));
   app.get("/fixtures/sample-events.jsonl", (_req, res) => {
     res.sendFile("sample-events.jsonl", { root: join(projectRoot, "fixtures") });
@@ -98,12 +107,24 @@ export async function startDashboard(opts: {
   });
   app.post("/api/kill", express.json(), async (req, res) => {
     const runId: unknown = req.body?.runId;
+    const token = req.get("x-handoff-control");
+    if (token !== undefined || opts.killOnly) {
+      if (!opts.runnerControl || !token || token !== opts.runnerControl.token) {
+        res.sendStatus(403);
+        return;
+      }
+      if (runId !== undefined && (typeof runId !== "string" || !runIdPattern.test(runId))) {
+        res.sendStatus(400);
+        return;
+      }
+      res.sendStatus(opts.runnerControl.kill(runId) ? 204 : 404);
+      return;
+    }
     if (typeof runId !== "string" || !runIdPattern.test(runId)) {
       res.sendStatus(400);
       return;
     }
-    await registry.kill(runId);
-    res.sendStatus(204);
+    res.sendStatus(await registry.kill(runId) ? 204 : 404);
   });
 
   const server = createServer(app);

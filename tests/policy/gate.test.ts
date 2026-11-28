@@ -168,7 +168,7 @@ test.each([true, false])("audits an abort (pre-aborted: %s) before rejecting", a
 
   await expect(pending).rejects.toBe(reason);
   expect(invoked).toBe(!preAborted);
-  expect(events).toMatchObject([{ type: "KILLED_BY_USER", error: "killed" }]);
+  expect(events).toMatchObject([{ type: "STEP", error: "killed" }]);
 });
 
 test("rejects a failure to append a trace", async () => {

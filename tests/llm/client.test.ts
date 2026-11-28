@@ -76,7 +76,7 @@ describe("AnthropicLlmClient (mocked SDK)", () => {
     const result = await client.extractOpportunity(snapshot);
     expect(result.json.title).toBe("Demo Program");
     expect(result.usage).toEqual({ input_tokens: 100, output_tokens: 50 });
-    expect(result.cost_usd).toBeCloseTo(0.00105, 8);
+    expect(result.cost_usd).toBeCloseTo(0.0007, 8);
 
     expect(create).toHaveBeenCalledTimes(1);
     const params = create.mock.calls[0][0] as Anthropic.MessageCreateParamsNonStreaming;
@@ -119,7 +119,7 @@ describe("AnthropicLlmClient (mocked SDK)", () => {
     const client = createLlmClient({ anthropicClient: { messages: { create } } });
     await expect(client.complete({ system: "sys", user: "usr", schema: z.object({ ok: z.boolean() }) }))
       .rejects.toMatchObject({ code: "VALIDATION_ERROR" });
-    expect(client.costTracker.spentUsd).toBeCloseTo(0.00105, 8);
+    expect(client.costTracker.spentUsd).toBeCloseTo(0.0007, 8);
   });
 
   test("rejects with the abort reason when a provider response arrives during cancellation", async () => {
@@ -208,7 +208,7 @@ describe("AnthropicLlmClient (mocked SDK)", () => {
       spendCapUsd: 0.04,
     });
 
-    // First call: 10,000 * 3 / 1e6 + 1,000 * 15 / 1e6 = 0.03 + 0.015 = 0.045 > 0.04 cap
+    // The first call reports $0.03, leaving less than the next call's output budget.
     await client.complete({
       system: "short",
       user: "short",
@@ -281,4 +281,14 @@ describe("AnthropicLlmClient (mocked SDK)", () => {
     ).rejects.toThrow("killed during backoff");
     expect(retryCreate).toHaveBeenCalledTimes(1);
   });
+});
+
+test("reserves the maximum request cost before attempting a provider retry", async () => {
+  const create = vi.fn(async () => { throw Object.assign(new Error("Temporarily unavailable"), { status: 503 }); });
+  const client = createLlmClient({
+    anthropicClient: { messages: { create } }, spendCapUsd: 0.035, maxTokens: 2048, baseDelayMs: 1,
+  });
+  await expect(client.complete({ system: "sys", user: "usr", schema: z.object({ ok: z.boolean() }) }))
+    .rejects.toThrow(SpendCapExceededError);
+  expect(create).toHaveBeenCalledTimes(1);
 });

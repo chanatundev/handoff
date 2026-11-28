@@ -1,5 +1,6 @@
 import { resolve } from "node:path";
-import { OffDomainNavigationError } from "../browser/worker.js";
+import { OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
+import { isAllowedUrl } from "../policy/gate.js";
 import type {
   BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
   Profile, RunStatus, ToolCall, TraceEvent, TraceWriter,
@@ -87,9 +88,7 @@ export async function fillApplication({
   async function snapshot(): Promise<BrowserSnapshot | undefined> {
     signal?.throwIfAborted();
     const page = await worker.snapshot(signal);
-    const url = new URL(page.url);
-    if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password &&
-      profile.allowed_domains.some((domain) => domain.toLowerCase() === url.host)) {
+    if (isAllowedUrl(page.url, profile.allowed_domains)) {
       return page;
     }
     result.status = "halted_anomaly";
@@ -152,22 +151,32 @@ export async function fillApplication({
         profile, currentUrl: url, stepCap: Number.MAX_SAFE_INTEGER, spendCapUsd: 1, spentUsd: 0,
       };
       const navigation: Target[] = [];
+      let untrustedNavigation = false;
       for (const target of controls) {
         const call = makeCall("click", { url, target });
         const decision = gate.check(call, targetContext);
         if (decision.result === "DENIED") {
           const denied = await dispatch(call, async () => undefined);
           if (denied.decision.result === "DENIED") block(call, denied.decision.reason);
+          if (decision.rule === "navigation_route" || decision.rule === "navigation_form") {
+            untrustedNavigation = true;
+          }
         } else if (decision.result === "ALLOWED" && decision.rule === "navigation_allowlist" &&
           ("href" in target || (navigationTypes.has(target.type) && !identifies(target, /consent/i)))) {
           navigation.push(target);
         }
       }
 
+      if (untrustedNavigation) {
+        result.status = "halted_anomaly";
+        return result;
+      }
       let advanced = false;
       for (const target of navigation) {
         const call = makeCall("click", { url, target });
-        const clicked = await dispatch(call, (active) => worker.click(target.selector, active));
+        const clicked = await dispatch(call, (active) => target.href
+          ? worker.open(target.href, active)
+          : worker.click(target.selector, active, target.formAction));
         if (clicked.decision.result === "ALLOWED") {
           advanced = true;
           break;
@@ -183,12 +192,12 @@ export async function fillApplication({
       page = await snapshot();
     }
   } catch (error) {
-    const offDomain = error instanceof OffDomainNavigationError;
-    result.status = signal?.aborted ? "killed" : offDomain ? "halted_anomaly" : "failed";
+    const blockedNavigation = error instanceof OffDomainNavigationError || error instanceof UntrustedNavigationError;
+    result.status = signal?.aborted ? "killed" : blockedNavigation ? "halted_anomaly" : "failed";
+    if (signal?.aborted) return result;
     await record({
-      type: signal?.aborted ? "KILLED_BY_USER" : "STEP",
       tool: "fillApplication",
-      ...(offDomain ? { observation: { url: error.url } } : {}),
+      ...(blockedNavigation ? { observation: { url: error.url } } : {}),
       error: error instanceof Error ? error.message : String(error),
     });
   }

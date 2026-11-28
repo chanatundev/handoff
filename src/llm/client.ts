@@ -11,6 +11,7 @@ import {
   type TokenUsage,
 } from "../types.js";
 import { CostTracker } from "./cost.js";
+import { calculateCostUsd } from "./pricing.js";
 import {
   LlmError,
   isAbortError,
@@ -272,9 +273,6 @@ export class AnthropicLlmClient implements LlmClient {
     }
 
     const { inputSchema, wrapped } = buildToolInputSchema(schema);
-    this.costTracker.estimateAndAssert(
-      this.model, system, user + JSON.stringify(inputSchema), this.maxTokens,
-    );
     const client = this.getClient();
     const message = await this.callWithRetries(
       client,
@@ -324,15 +322,24 @@ export class AnthropicLlmClient implements LlmClient {
     signal?: AbortSignal,
   ): Promise<Anthropic.Message> {
     let lastError: LlmError | undefined;
+    // Allow one token per serialized byte plus room for provider-added framing.
+    const attemptCost = this.smoke ? 0 : calculateCostUsd(this.model, {
+      input_tokens: Buffer.byteLength(JSON.stringify(params)) + 1024,
+      output_tokens: params.max_tokens,
+    });
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       if (signal?.aborted) {
         throw signal.reason;
       }
 
+      const release = this.smoke ? undefined : this.costTracker.reserve(attemptCost);
       try {
-        return await client.messages.create(params, signal ? { signal } : undefined);
+        const response = await client.messages.create(params, signal ? { signal } : undefined);
+        release?.();
+        return response;
       } catch (err) {
+        // Keep the reservation when the provider did not return token usage.
         if (signal?.aborted) {
           throw signal.reason;
         }

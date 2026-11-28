@@ -4,7 +4,7 @@ import { setTimeout } from "node:timers/promises";
 import { Command, InvalidArgumentError } from "commander";
 import { config } from "./config.js";
 
-const pidPath = "traces/.runner.pid";
+const runnerLock = "traces/.runner.pid";
 const dashboardPort = () => Number(process.env.HANDOFF_DASHBOARD_PORT || 4100);
 const cli = new Command().name("handoff");
 
@@ -47,31 +47,52 @@ cli.command("run")
     if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
 
     mkdirSync("traces", { recursive: true });
-    writeFileSync(pidPath, `${process.pid}\n`, { flag: "wx" });
+    writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
     const stop = new AbortController();
+    let activeRunId: string | undefined;
     const onSignal = () => stop.abort();
     process.on("SIGINT", onSignal);
     process.on("SIGTERM", onSignal);
     let dashboard: Awaited<ReturnType<typeof import("./dashboard/server.js").startDashboard>> | undefined;
     try {
       const registry = createToolRegistry({ profile, sources, smoke: options.smoke });
-      if (options.dashboard) {
-        const { startDashboard } = await import("./dashboard/server.js");
-        dashboard = await startDashboard({ registry, port: dashboardPort() });
-        console.log(`Dashboard ${dashboard.url}`);
-      }
+      const { startDashboard } = await import("./dashboard/server.js");
+      const token = randomUUID();
+      dashboard = await startDashboard({
+        registry, port: options.dashboard ? dashboardPort() : 0, killOnly: !options.dashboard,
+        runnerControl: {
+          token,
+          kill(runId) {
+            if (runId !== undefined && runId !== activeRunId) return false;
+            stop.abort();
+            return true;
+          },
+        },
+      });
+      writeFileSync(runnerLock, JSON.stringify({ url: dashboard.url, token }));
+      if (options.dashboard) console.log(`Dashboard ${dashboard.url}`);
       let code = 0;
       do {
         code = 0;
+        const summary: { source: string; runId: string; status: keyof typeof exitCodes }[] = [];
         for (const source of sources) {
           if (stop.signal.aborted) break;
           const runId = randomUUID();
-          writeFileSync(pidPath, `${process.pid}\n${runId}\n`);
+          activeRunId = runId;
           const status = await runSource({ registry, runId, sourceId: source.id, signal: stop.signal });
+          activeRunId = undefined;
+          summary.push({ source: source.id, runId, status });
           if (status === "killed") stop.abort();
           if (!code || status === "failed") code = exitCodes[status];
         }
-        writeFileSync(pidPath, `${process.pid}\n`);
+        const sourceWidth = Math.max("Source".length, ...summary.map(({ source }) => source.length));
+        console.log(`\n${"Source".padEnd(sourceWidth)}  ${"Run ID".padEnd(36)}  Status`);
+        for (const { source, runId, status } of summary) {
+          console.log(`${source.padEnd(sourceWidth)}  ${runId}  ${status}`);
+        }
+        const outcome = stop.signal.aborted ? "killed"
+          : code === 1 ? "failed" : code === 2 ? "halted_anomaly (human review required)" : "handoff_ready";
+        console.log(`Exit ${stop.signal.aborted ? exitCodes.killed : code} · ${outcome}`);
         if (!options.interval || stop.signal.aborted) break;
         await setTimeout(options.interval, undefined, { signal: stop.signal }).catch((error) => {
           if (!stop.signal.aborted) throw error;
@@ -84,30 +105,34 @@ cli.command("run")
       } finally {
         process.off("SIGINT", onSignal);
         process.off("SIGTERM", onSignal);
-        unlinkSync(pidPath);
+        unlinkSync(runnerLock);
       }
     }
   });
 
-function readRunner(): { pid: number; runId?: string } | undefined {
+function readRunner(): { url: string; token: string } | undefined {
   try {
-    const [pidText, runId] = readFileSync(pidPath, "utf8").trim().split(/\r?\n/);
-    const pid = Number(pidText);
-    if (Number.isSafeInteger(pid) && pid > 1) return { pid, runId };
+    const record: unknown = JSON.parse(readFileSync(runnerLock, "utf8"));
+    if (typeof record !== "object" || !record || !("url" in record) || !("token" in record)) return;
+    const { url, token } = record;
+    if (typeof url === "string" && /^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(url) &&
+        typeof token === "string" && /^[a-f0-9-]{36}$/.test(token)) return { url, token };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    if (!(error instanceof SyntaxError) && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
 }
 
 cli.command("kill [runId]").action(async (runId?: string) => {
   const runner = readRunner();
-  const target = runId ?? runner?.runId;
+  if (!runner && !runId) throw new Error("No matching local runner.");
+  const url = runner?.url ?? `http://localhost:${dashboardPort()}`;
   let response: Response | undefined;
   try {
-    response = await fetch(`http://localhost:${dashboardPort()}/api/kill`, {
+    response = await fetch(`${url}/api/kill`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ runId: target }),
+      headers: { "content-type": "application/json", ...(runner ? { "x-handoff-control": runner.token } : {}) },
+      body: JSON.stringify({ runId }),
+      redirect: "error",
       signal: AbortSignal.timeout(2000),
     });
   } catch (error) {
@@ -119,11 +144,7 @@ cli.command("kill [runId]").action(async (runId?: string) => {
     console.log("Kill requested");
     return;
   }
-  if (!runner || (runId && runId !== runner.runId)) {
-    throw new Error(`No matching local runner${response ? ` (dashboard HTTP ${response.status})` : ""}.`);
-  }
-  process.kill(runner.pid, "SIGTERM");
-  console.log("Kill requested");
+  throw new Error(`No matching local runner${response ? ` (control HTTP ${response.status})` : ""}.`);
 });
 
 cli.command("replay <runId>").action(async (runId: string) => {
@@ -138,6 +159,10 @@ cli.command("replay <runId>").action(async (runId: string) => {
       : event.decision?.reason ?? event.error ?? "—";
     console.log(`${event.step ?? "—"}\t${event.tool ?? "—"}\t${event.policy_result ?? "—"}\t${reason}`);
   }
+  const inputTokens = events.reduce((total, event) => total + (event.usage?.input_tokens ?? 0), 0);
+  const outputTokens = events.reduce((total, event) => total + (event.usage?.output_tokens ?? 0), 0);
+  const cost = events.reduce((total, event) => total + event.cost_usd, 0);
+  console.log(`Logged LLM usage: ${inputTokens} input tokens, ${outputTokens} output tokens · $${cost.toFixed(6)}`);
   const status = events.filter((event) => event.type === "RUN_STATUS").at(-1);
   if (status?.type === "RUN_STATUS" && status.card) console.log(renderHandoffCard(status.card));
 });

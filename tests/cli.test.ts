@@ -106,7 +106,7 @@ test.each(["SIGINT", "kill"] as const)("%s stops an in-flight portal navigation"
     expect(result).toMatchObject({ code: 3, output: expect.stringContaining("killed") });
     const runId = result.output.match(/Run ([a-f0-9-]+)/)?.[1];
     const replay = await handoff("replay", runId!).result;
-    expect(replay.output).toContain("KILLED_BY_USER");
+    expect(replay.output.match(/KILLED_BY_USER/g)).toHaveLength(1);
     expect(replay.output).toContain("killed");
   } finally {
     run.child.kill("SIGKILL");
@@ -136,5 +136,27 @@ test("kill sends the requested run ID to the dashboard", async () => {
   } finally {
     vi.unstubAllEnvs();
     dashboard.close();
+  }
+});
+
+test("the two-source smoke run reports both outcomes and the aggregate safety-halt code", async () => {
+  const run = await handoff("run", "--smoke", "--no-dashboard").result;
+  expect(run.code).toBe(2);
+  expect(run.output).toMatch(/Source +Run ID +Status[\s\S]*triangle-youth-ai +[a-f0-9-]+ +handoff_ready[\s\S]*trap-portal +[a-f0-9-]+ +halted_anomaly/);
+  expect(run.output).toContain("Exit 2");
+}, 20_000);
+
+test("kill ignores a stale lock that contains an unrelated process ID", async () => {
+  const unrelated = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  await once(unrelated, "spawn");
+  try {
+    await mkdir(join(cwd, "traces"));
+    await writeFile(join(cwd, "traces/.runner.pid"), `${unrelated.pid}\n`);
+    const result = await handoff("kill").result;
+    expect(result.code).toBe(1);
+    expect(unrelated.exitCode).toBeNull();
+    expect(unrelated.signalCode).toBeNull();
+  } finally {
+    unrelated.kill();
   }
 });

@@ -4,6 +4,7 @@ import { calculateCostUsd, estimateCallCostUsd } from "./pricing.js";
 
 export class CostTracker {
   private _spentUsd = 0;
+  private _reservedUsd = 0;
   private _totalInputTokens = 0;
   private _totalOutputTokens = 0;
   private _callCount = 0;
@@ -19,7 +20,7 @@ export class CostTracker {
   }
 
   get remainingUsd(): number {
-    return Math.max(0, Number((this.spendCapUsd - this._spentUsd).toFixed(8)));
+    return Math.max(0, Number((this.spendCapUsd - this._spentUsd - this._reservedUsd).toFixed(8)));
   }
 
   get totalInputTokens(): number {
@@ -36,13 +37,20 @@ export class CostTracker {
 
   /** Throw SpendCapExceededError before executing a call that would exceed the run's spend cap. */
   assertWithinCap(estimatedCostUsd: number): void {
-    if (this._spentUsd >= this.spendCapUsd || this._spentUsd + estimatedCostUsd > this.spendCapUsd) {
+    const committed = this._spentUsd + this._reservedUsd;
+    if (committed >= this.spendCapUsd || committed + estimatedCostUsd > this.spendCapUsd) {
       throw new SpendCapExceededError({
-        spentUsd: this.spentUsd,
+        spentUsd: committed,
         spendCapUsd: this.spendCapUsd,
         estimatedCostUsd,
       });
     }
+  }
+
+  reserve(costUsd: number): () => void {
+    this.assertWithinCap(costUsd);
+    this._reservedUsd += costUsd;
+    return () => { this._reservedUsd -= costUsd; };
   }
 
   estimateAndAssert(model: string, system: string, user: string, outputTokens?: number): number {

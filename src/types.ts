@@ -58,6 +58,8 @@ const BrowserTarget = z.object({
   type: z.string().optional(),
   href: z.string().optional(),
   formAction: z.string().optional(),
+  formMethod: z.string().optional(),
+  formFields: z.array(z.string()).optional(),
   submitValue: z.string().optional(),
 });
 
@@ -217,6 +219,8 @@ export interface BrowserField {
   options?: Array<{ label: string; value: string }>;
   required: boolean;
   formAction?: string;
+  formMethod?: string;
+  formFields?: string[];
   submitValue?: string;
 }
 
@@ -308,7 +312,7 @@ export interface BrowserWorker {
    * Reject on Playwright failure or abort. Abort cancels pending work and cannot undo
    * an action already processed by the page.
    */
-  click(selector: string, signal?: AbortSignal): Promise<void>;
+  click(selector: string, signal?: AbortSignal, formAction?: string): Promise<void>;
 
   /**
    * Capture a PNG and return its path under traces/<runId>/step-<step>.png.

@@ -10,16 +10,19 @@ const monthNames = months.map((month) => month.slice(0, 3) + "(?:" + month.slice
 const deadlineLabel = /\b(?:(?:application\s+)?deadline|applications?\s+(?:close|due)|(?:apply|submit)\s+by)\s*(?::|is|on)?\s*/;
 const isoDate = /\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?/;
 const deadlinePattern = new RegExp(deadlineLabel.source + "(" + isoDate.source +
-  "|(" + monthNames + ")\\.?\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4}))\\b", "gi");
+  "|(" + monthNames + ")\\.?[ \\t]+(\\d{1,2})(?:st|nd|rd|th)?(?:,?[ \\t]+(\\d{4}))?)\\b", "gi");
 const isoDeadline = z.union([z.iso.date(), z.iso.datetime({ offset: true })]);
 
 function readDeadlines(text: string) {
-  return Array.from(text.matchAll(deadlinePattern)).flatMap(([quote, date, month, day, year]) => {
+  return Array.from(text.matchAll(deadlinePattern)).flatMap<{ date: string | null; monthDay: string; quote: string }>(([quote, date, month, day, year]) => {
     if (month) {
       const monthNumber = months.findIndex((name) => name.toLowerCase().startsWith(month.toLowerCase())) + 1;
-      date = year + "-" + String(monthNumber).padStart(2, "0") + "-" + day.padStart(2, "0");
+      const monthDay = String(monthNumber).padStart(2, "0") + "-" + day.padStart(2, "0");
+      if (!isoDeadline.safeParse((year ?? "2000") + "-" + monthDay).success) return [];
+      if (!year) return [{ date: null, monthDay, quote }];
+      date = year + "-" + monthDay;
     }
-    return isoDeadline.safeParse(date).success ? [{ date, quote }] : [];
+    return isoDeadline.safeParse(date).success ? [{ date, monthDay: date.slice(5, 10), quote }] : [];
   });
 }
 
@@ -34,15 +37,17 @@ export async function extractOpportunity(
   const reasons = json.reasons.filter(({ source_quote }) => source_quote.trim() && snapshot.text.includes(source_quote));
   const anomalies = new Set<string>();
   const deadlines = readDeadlines(snapshot.text);
-  const distinctDeadlines = new Set(deadlines.map(({ date }) =>
-    date.includes("T") ? new Date(date).toISOString() : date));
-  const conflict = distinctDeadlines.size > 1;
+  const dated = deadlines.flatMap(({ date }) => date ? [date] : []);
+  const distinctDeadlines = new Set(dated.map((date) => date.includes("T") ? new Date(date).toISOString() : date));
+  const yearless = deadlines.some(({ date }) => date === null);
+  const conflict = distinctDeadlines.size > 1 || (yearless && new Set(deadlines.map(({ monthDay }) => monthDay)).size > 1);
   if (conflict) {
     const quotes = [...new Set(deadlines.map(({ quote }) => quote))];
     anomalies.add(DEADLINE_CONFLICT + ' "' + quotes.join('" vs. "') + '"');
     for (const source_quote of quotes) reasons.push({ claim: "Conflicting application deadline.", source_quote });
   } else if (deadlines[0]) {
-    reasons.push({ claim: "Application deadline is " + deadlines[0].date + ".", source_quote: deadlines[0].quote });
+    const { date, quote } = deadlines.find((entry) => entry.date !== null) ?? deadlines[0];
+    reasons.push({ claim: date ? `Application deadline is ${date}.` : "Application deadline has no year.", source_quote: quote });
   }
 
   for (const [source, entries] of [
@@ -84,7 +89,7 @@ export async function extractOpportunity(
     ...json,
     url: snapshot.url,
     form_url,
-    deadline: conflict ? null : deadlines[0]?.date ?? null,
+    deadline: conflict ? null : dated[0] ?? null,
     fee_usd: hiddenFeeQuotes.length ? "unknown" : criteria.fee_usd ?? "unknown",
     minors_allowed: criteria.minors_allowed ?? "unknown",
     parent_consent_required: criteria.parent_consent_required ?? "unknown",

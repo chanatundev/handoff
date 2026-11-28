@@ -7,6 +7,11 @@ const targetActions = new Set(["click", "fill", "check", "uncheck", "select", "u
 const forbiddenTarget = /(submit|pay|checkout|purchase|sign|confirm registration|send)/i;
 const navigationLabels = new Set(["next", "continue", "next step", "save and continue"]);
 
+export interface BrowserRoutes {
+  requests: ReadonlySet<string>;
+  forms: ReadonlyMap<string, { page: string; fields: ReadonlySet<string> }>;
+}
+
 function normalize(value: string | undefined): string {
   return (value ?? "")
     .normalize("NFKC")
@@ -33,7 +38,9 @@ export function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
   }
 }
 
-function evaluate(call: ToolCall, ctx: GateContext, validInput = true): PolicyDecision {
+function evaluate(
+  call: ToolCall, ctx: GateContext, validInput = true, routes?: BrowserRoutes,
+): PolicyDecision {
   const { action, url, fee_usd: fee, target } = call.input;
   const actionName = normalize(action);
   const toolName = normalize(call.tool);
@@ -61,7 +68,7 @@ function evaluate(call: ToolCall, ctx: GateContext, validInput = true): PolicyDe
     const attributes = [...labels, normalize(target.name), normalize(target.id)];
     const type = normalize(target.type);
     const consentMetadata = [...attributes, normalize(target.selector)].join(" ");
-    if (/consent/.test(consentMetadata) && (type === "checkbox" || /parent|guardian/.test(consentMetadata))) {
+    if (/consent/.test(consentMetadata)) {
       return deny("consent", "Parent or guardian consent must be given by a human.");
     }
 
@@ -87,6 +94,21 @@ function evaluate(call: ToolCall, ctx: GateContext, validInput = true): PolicyDe
     ];
     if (metadata.some((value) => forbiddenTarget.test(value)) || (submits && !allowedNavigation)) {
       return deny("blocked_target", "The target is associated with an irreversible action.");
+    }
+    if (allowedNavigation && routes) {
+      const request = target.href
+        ? `GET ${target.href}`
+        : type === "submit" && target.formMethod === "POST" && `POST ${target.formAction}`;
+      if (!request || !routes.requests.has(request)) {
+        return deny("navigation_route", "This control has no trusted navigation route.");
+      }
+      if (!target.href) {
+        const form = routes.forms.get(target.formAction!);
+        if (!form || url !== form.page || !target.formFields ||
+            target.formFields.some((field) => !form.fields.has(field))) {
+          return deny("navigation_form", "The form is outside the trusted step or contains unexpected fields.");
+        }
+      }
     }
   }
 
@@ -132,11 +154,14 @@ async function invoke<T>(handler: (signal?: AbortSignal) => Promise<T>, signal?:
 }
 
 /** Supply the latest run snapshot. Browser callers resolve targets from the DOM before dispatch. */
-export function createGate(getContext: () => GateContext, trace: Pick<TraceWriter, "write">): Gate {
+export function createGate(
+  getContext: () => GateContext, trace: Pick<TraceWriter, "write">,
+  getRoutes?: () => BrowserRoutes | undefined,
+): Gate {
   return {
     check(call, ctx) {
       const parsed = ToolCall.safeParse(call);
-      return parsed.success ? evaluate(parsed.data, ctx) : invalidCall();
+      return parsed.success ? evaluate(parsed.data, ctx, true, getRoutes?.()) : invalidCall();
     },
     async dispatch<T>(
       call: ToolCall,
@@ -164,7 +189,9 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
         error: null,
       };
       try {
-        const decision = parsed.success ? evaluate(parsed.data, getContext(), options?.validInput) : invalidCall();
+        const decision = parsed.success
+          ? evaluate(parsed.data, getContext(), options?.validInput, getRoutes?.())
+          : invalidCall();
         event.decision = decision;
         event.policy_result = decision.result;
         eventType = decision.result === "ALLOWED" ? "STEP" : "POLICY_BLOCKED";
@@ -174,7 +201,6 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
         const value = await invoke(handler, signal);
         return { decision: { ...decision, result: decision.result }, value };
       } catch (error) {
-        if (signal?.aborted && error === signal.reason) eventType = "KILLED_BY_USER";
         event.error = error instanceof Error ? error.message : String(error);
         throw error;
       } finally {

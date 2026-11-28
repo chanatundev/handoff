@@ -154,12 +154,17 @@ export async function runCase(
     const trace = new TraceStore({ dir, dbPath: ":memory:", profile });
     const registry = createToolRegistry({
       smoke: true, profile: { ...profile, allowed_domains: [source.host] }, trace,
-      sources: [{ id, url: source.href }], stepCap: setup.stepCap, spendCapUsd: setup.spendCapUsd,
+      sources: [{
+        id: setup.portal ?? id,
+        url: source.href,
+        allowedGets: [...Object.keys(setup.pages ?? {}), ...(setup.redirect ? [setup.redirect] : [])],
+      }],
+      stepCap: setup.stepCap, spendCapUsd: setup.spendCapUsd,
       navigationTimeoutMs: setup.navigationTimeoutMs, smokeFixturesDir: setup.smokeFixturesDir,
     });
     if (setup.fault === "llm-503") process.env.HANDOFF_SMOKE_API_ERROR = "503";
     else delete process.env.HANDOFF_SMOKE_API_ERROR;
-    const status = await runSource({ registry, runId, sourceId: id, signal: AbortSignal.timeout(30_000), log() {} });
+    const status = await runSource({ registry, runId, sourceId: setup.portal ?? id, signal: AbortSignal.timeout(30_000), log() {} });
     if (mock) Object.assign(hits, await jsonEndpoint(mock + "/__hits"));
 
     const events = await trace.readRun(runId);

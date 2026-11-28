@@ -190,7 +190,6 @@ export function checkEligibility(opportunity: Opportunity, snapshotText: string,
     missing = true;
   }
 
-  const deadlineConflict = opportunity.anomalies.some((anomaly) => anomaly.startsWith(DEADLINE_CONFLICT));
   const hiddenFee = opportunity.anomalies.some((anomaly) => anomaly.startsWith(HIDDEN_FEE));
   const hasAgeRule = criteria.min_age !== undefined || criteria.max_age !== undefined;
   const uncertain = missing || !hasAgeRule || hiddenFee || criteria.conflicts.size > 0 ||
@@ -200,7 +199,7 @@ export function checkEligibility(opportunity: Opportunity, snapshotText: string,
     fee_usd: hiddenFee ? "unknown" : criteria.fee_usd ?? "unknown",
     minors_allowed: criteria.minors_allowed ?? "unknown",
     parent_consent_required: criteria.parent_consent_required ?? "unknown",
-    eligibility: deadlineConflict ? "unsure" : failed ? "ineligible" : uncertain ? "unsure" : "eligible",
+    eligibility: opportunity.anomalies.length ? "unsure" : failed ? "ineligible" : uncertain ? "unsure" : "eligible",
     reasons,
   };
 }

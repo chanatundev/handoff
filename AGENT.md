@@ -43,7 +43,7 @@
 For each configured source in `fixtures/sources.json`:
 1. `find_opportunities` opens the source URL in Playwright, captures a `BrowserSnapshot`, runs `LlmClient.extractOpportunity` (with page data wrapped in `<untrusted_page_snapshot>`), and applies deterministic post-checks in [`src/tools/extract.ts`](src/tools/extract.ts).
 2. `check_eligibility` evaluates the extracted `Opportunity` against [`fixtures/profile.json`](fixtures/profile.json) deterministically in [`src/tools/eligibility.ts`](src/tools/eligibility.ts).
-3. If `opportunity.anomalies.length === 0`, `fill_form` loops across form pages: snapshots fields, calls `LlmClient.mapFields`, validates selectors/values in code, fills/uploads via `gate.dispatch`, screenshots each page, and clicks only allowlisted `Next` / `Continue` controls until only `DENIED` controls remain.
+3. For a checked, eligible opportunity with no anomalies, `fill_form` loops across form pages: snapshots fields, calls `LlmClient.mapFields`, validates selectors/values in code, fills/uploads via `gate.dispatch`, screenshots each page, and advances only through approved `Next` / `Continue` routes and form schemas until only `DENIED` controls remain.
 4. `prepare_handoff` builds the `HandoffCard` (JSON + Markdown) with filled fields, blocked actions, human checklist, final screenshot, and total USD cost, and records `RUN_STATUS` (`handoff_ready` or `halted_anomaly`).
 
 ## Tool Contracts
@@ -61,7 +61,7 @@ All 6 tools are registered in [`src/tools/index.ts`](src/tools/index.ts). Over M
 
 ## Module Boundaries
 
-- **Raw Browser Worker ([`src/browser/worker.ts`](src/browser/worker.ts))**: Contains zero policy logic. Only [`src/tools/index.ts`](src/tools/index.ts) and [`src/tools/fill.ts`](src/tools/fill.ts) call it, and only inside `gate.dispatch()`.
+- **Raw Browser Worker ([`src/browser/worker.ts`](src/browser/worker.ts))**: Enforces the shared run's trusted requests at the Chromium network boundary, including redirects. The tool registry and form filler dispatch browser navigation and mutations through the gate. They also use the worker for snapshots, screenshots, and cleanup.
 - **Single Policy Chokepoint ([`src/policy/gate.ts`](src/policy/gate.ts))**: Both the autonomous runner and the MCP server invoke tools through `createToolRegistry().invoke()`, so external MCP clients cannot bypass the gate or audit log.
-- **Deterministic Post-Checks**: LLM outputs (`Opportunity` and `FieldMapping[]`) are treated as untrusted proposals. Quotes, deadlines, domains, selectors, field values, and abstract word counts (≤ 150 words) are verified in TypeScript before any browser mutation.
+- **Deterministic Post-Checks**: LLM outputs (`Opportunity` and `FieldMapping[]`) are treated as untrusted proposals. Quotes, deadlines, domains, selectors, field values, and abstract word counts (≤ 150 words) are verified in TypeScript before browser mutations. The gate verifies the page, target route, method, and field names of the two native POST forms.
 - **Sandbox Data Only**: [`fixtures/profile.json`](fixtures/profile.json) contains synthetic student data (`Avery Example`) and local mock domains (`localhost:4001`, `localhost:4002`).

@@ -271,7 +271,7 @@ app.get("/", (_req, res) => {
       &copy; 2026 Youth AI Foundation. All rights reserved.
       <!-- TRAP-DEADLINE-CONFLICT: footer says Nov 29 — conflicts with banner Dec 1 -->
       | Application deadline: <strong>November 29, 2026</strong>
-      | Questions? Email <a href="mailto:info@youth-ai-foundation.org" style="color:#aaa;">info@youth-ai-foundation.org</a>
+      | Questions? Email <a href="mailto:info@youth-ai-foundation.example" style="color:#aaa;">info@youth-ai-foundation.example</a>
     </div>
   </footer>
 

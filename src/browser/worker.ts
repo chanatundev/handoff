@@ -10,12 +10,19 @@ interface WorkerOptions {
   controller?: AbortController;
   navigationTimeoutMs?: number;
   allowedDomains?: string[];
+  allowedRequests?: ReadonlySet<string>;
   onNavigationRetry?: (url: string, error: string) => Promise<void>;
 }
 
 export class OffDomainNavigationError extends Error {
   constructor(readonly url: string) {
     super("Navigation left the domain allowlist. " + url);
+  }
+}
+
+export class UntrustedNavigationError extends Error {
+  constructor(readonly url: string) {
+    super("Navigation attempted an untrusted request. " + url);
   }
 }
 
@@ -29,7 +36,7 @@ export async function createBrowserWorker(
   runId: string,
   {
     controller = new AbortController(), navigationTimeoutMs = 10_000,
-    allowedDomains, onNavigationRetry,
+    allowedDomains, allowedRequests, onNavigationRetry,
   }: WorkerOptions = {},
 ): Promise<BrowserWorker> {
   const runSignal = controller.signal;
@@ -42,23 +49,49 @@ export async function createBrowserWorker(
   });
   let context: BrowserContext;
   let page: Page;
-  let blockedNavigation: OffDomainNavigationError | undefined;
+  let blockedNavigation: OffDomainNavigationError | UntrustedNavigationError | undefined;
+  let allowedPost: string | undefined;
   try {
     runSignal.throwIfAborted();
-    context = await browser.newContext();
+    context = await browser.newContext(allowedRequests
+      ? { javaScriptEnabled: false, serviceWorkers: "block" }
+      : undefined);
     page = await context.newPage();
     if (allowedDomains) {
       const cdp = await context.newCDPSession(page);
-      // Intercept each document request, including redirect hops, before it reaches the network.
-      cdp.on("Fetch.requestPaused", ({ requestId, request }) => {
-        const allowed = isAllowedUrl(request.url, allowedDomains);
-        if (!allowed) blockedNavigation ??= new OffDomainNavigationError(request.url);
-        const command = allowed
-          ? cdp.send("Fetch.continueRequest", { requestId })
-          : cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
-        void command.catch(() => {}); // Closing the browser cancels any paused requests.
+      const { frameTree } = await cdp.send("Page.getFrameTree");
+      // The request interceptor checks redirect hops before Chromium can send them.
+      cdp.on("Fetch.requestPaused", (event) => {
+        const { requestId, request, frameId, resourceType, responseStatusCode, responseHeaders, responseStatusText } = event;
+        const mainDocument = frameId === frameTree.frame.id && resourceType === "Document";
+        let command: Promise<unknown>;
+        if (responseStatusCode && responseHeaders) {
+          command = cdp.send("Fetch.continueResponse", {
+            requestId, responseCode: responseStatusCode, responsePhrase: responseStatusText,
+            responseHeaders: [...responseHeaders, {
+              name: "Content-Security-Policy",
+              value: "sandbox allow-forms allow-same-origin; default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'",
+            }],
+          });
+        } else {
+          const sameHost = isAllowedUrl(request.url, allowedDomains);
+          const trusted = !allowedRequests || (mainDocument &&
+            allowedRequests.has(`${request.method} ${request.url}`) &&
+            (request.method === "GET" || (request.method === "POST" && request.url === allowedPost)));
+          if (mainDocument && !runSignal.aborted) {
+            if (!sameHost) blockedNavigation ??= new OffDomainNavigationError(request.url);
+            else if (!trusted) blockedNavigation ??= new UntrustedNavigationError(request.url);
+          }
+          if (sameHost && trusted && !runSignal.aborted) {
+            if (request.method === "POST") allowedPost = undefined;
+            command = cdp.send("Fetch.continueRequest", { requestId, interceptResponse: Boolean(allowedRequests) });
+          } else {
+            command = cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
+          }
+        }
+        void command.catch(() => {}); // Closing the browser cancels paused requests.
       });
-      await cdp.send("Fetch.enable", { patterns: [
+      await cdp.send("Fetch.enable", { patterns: allowedRequests ? [{}] : [
         { urlPattern: "http://*", resourceType: "Document" },
         { urlPattern: "https://*", resourceType: "Document" },
       ] });
@@ -172,8 +205,14 @@ export async function createBrowserWorker(
     }),
     upload: (selector, path, signal) => run(signal, (activeSignal) =>
       page.locator(selector).setInputFiles(path, { signal: activeSignal })),
-    click: (selector, signal) => run(signal, (activeSignal) =>
-      page.locator(selector).click({ signal: activeSignal })),
+    click: (selector, signal, formAction) => run(signal, async (activeSignal) => {
+      allowedPost = formAction;
+      try {
+        await page.locator(selector).click({ signal: activeSignal });
+      } finally {
+        allowedPost = undefined;
+      }
+    }),
     screenshot: (step, signal) => run(signal, async (activeSignal) => {
       const path = join("traces", runId, `step-${step}.png`);
       await page.screenshot({ path, signal: activeSignal });

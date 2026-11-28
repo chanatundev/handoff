@@ -155,3 +155,32 @@ test("an uninterrupted click reaches the fixture server", async () => {
   await worker.click("#continue");
   await expect.poll(() => requests.includes("/clicked")).toBe(true);
 });
+
+test("a restricted browser blocks page-initiated requests outside its source routes", async () => {
+  const destination = createServer((req, res) => {
+    requests.push(req.url!);
+    res.end("unexpected");
+  }).listen(0, "127.0.0.1");
+  await once(destination, "listening");
+  const outside = `http://127.0.0.1:${(destination.address() as import("node:net").AddressInfo).port}`;
+  const fixtureServer = createServer((req, res) => {
+    if (req.url !== "/") requests.push(req.url!);
+    res.setHeader("content-type", "text/html");
+    res.end(`<img src="${outside}/asset"><iframe src="${outside}/frame"></iframe><script>fetch("/script")</script><p>Read me</p>`);
+  }).listen(0, "127.0.0.1");
+  await once(fixtureServer, "listening");
+  const source = `http://127.0.0.1:${(fixtureServer.address() as import("node:net").AddressInfo).port}/`;
+  try {
+    worker = await createBrowserWorker(runId, {
+      allowedDomains: [new URL(source).host], allowedRequests: new Set([`GET ${source}`]),
+    });
+    await worker.open(source);
+    expect((await worker.snapshot()).text).toBe("Read me");
+    expect(requests).toEqual([]);
+  } finally {
+    for (const srv of [destination, fixtureServer]) {
+      srv.close();
+      srv.closeAllConnections();
+    }
+  }
+});

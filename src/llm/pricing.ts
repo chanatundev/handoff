@@ -13,7 +13,7 @@ export interface ModelPricing {
  * against official Anthropic pricing before production or hackathon cost reporting.
  */
 export const MODEL_PRICES_USD_PER_MILLION: Record<string, ModelPricing> = {
-  "claude-sonnet-5-5": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },
+  "claude-sonnet-5-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
   "claude-sonnet-4-5": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },
   "claude-sonnet-4-20250514": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },
   "claude-3-7-sonnet-latest": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },
@@ -30,7 +30,7 @@ const DEFAULT_FALLBACK_PRICING: ModelPricing = {
 
 /** Resolve pricing for exact model ID or dated-snapshot prefix, falling back to Sonnet-tier rates. */
 export function getModelPricing(model: string): ModelPricing {
-  if (model in MODEL_PRICES_USD_PER_MILLION) {
+  if (Object.hasOwn(MODEL_PRICES_USD_PER_MILLION, model)) {
     return MODEL_PRICES_USD_PER_MILLION[model];
   }
   const prefixMatch = Object.keys(MODEL_PRICES_USD_PER_MILLION).find((key) =>

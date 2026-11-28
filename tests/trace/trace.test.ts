@@ -86,3 +86,22 @@ it('keeps newer subscriptions when an old unsubscribe is called again', async ()
   await store.write(event);
   expect(newer).toHaveBeenCalledWith(event);
 });
+
+it('redacts sandbox identity in the persisted handoff card', async () => {
+  await store.write({
+    ...event, type: 'RUN_STATUS', status: 'handoff_ready',
+    card: {
+      opportunity: {
+        title: 'Program for Avery Example', organizer: 'Example', url: 'http://localhost/',
+        form_url: null, deadline: null, fee_usd: 0, minors_allowed: true, parent_consent_required: true,
+        eligibility: 'eligible', reasons: [], anomalies: [],
+      },
+      filled_fields: [{ selector: '#email', value: 'avery@example.com' }],
+      blocked_actions: [], human_checklist: [], screenshot_path: 'traces/one/step-1.png', cost_usd: 0,
+    },
+  });
+  const jsonl = readFileSync(join(dir, 'one.jsonl'), 'utf8');
+  expect(jsonl).not.toContain('Avery Example');
+  expect(jsonl).not.toContain('avery@example.com');
+  expect(jsonl).toContain('Program for [REDACTED]');
+});

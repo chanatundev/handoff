@@ -30,9 +30,12 @@ export class TraceStore implements TraceWriter {
     };
     const safe = EventSchema.parse({
       ...parsed,
+      tool: redact(parsed.tool),
       input: redact(parsed.input),
       observation: redact(parsed.observation),
+      decision: redact(parsed.decision),
       error: redact(parsed.error),
+      ...(parsed.type === 'RUN_STATUS' && parsed.card ? { card: redact(parsed.card) } : {}),
     });
     const json = JSON.stringify(safe);
     this.db.transaction(() => {

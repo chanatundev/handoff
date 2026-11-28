@@ -3,6 +3,10 @@ node_modules/
 dist/
 .env
 traces/*.sqlite*
+/traces/.runner.pid
+/traces/*.jsonl
+/traces/*/step-*.png
+!/traces/demo/
 
 # Generated Trap Pack runs. Reports and demo traces are tracked separately.
 /traces/trap-pack-*

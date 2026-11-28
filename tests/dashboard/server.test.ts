@@ -7,6 +7,7 @@ import express from "express";
 import { chromium } from "playwright";
 import request from "supertest";
 import { afterEach, expect, test, vi } from "vitest";
+import * as browserWorker from "../../src/browser/worker.js";
 import { startDashboard } from "../../src/dashboard/server.js";
 import { createToolRegistry } from "../../src/tools/index.js";
 import { TraceStore } from "../../src/trace/index.js";
@@ -152,7 +153,8 @@ test("replays a Portal 1 handoff card and shows the live run in the real UI", as
   allowed(await registry.invoke("fill_form", {}, context));
   const { card } = allowed(await registry.invoke("prepare_handoff", {}, context));
   expect(card?.filled_fields).toHaveLength(12);
-  await api.get(`/api/runs/${runId}/card`).expect(200, card!);
+  const saved = await api.get(`/api/runs/${runId}/card`).expect(200);
+  expect(saved.body.filled_fields).toContainEqual({ selector: "#email", value: "[REDACTED]" });
   await page.waitForFunction(() => document.querySelector("#status")?.getAttribute("data-status") === "handoff_ready");
   expect(await page.locator("body").innerText()).not.toContain("DEMO DATA");
 }, 20_000);
@@ -160,7 +162,18 @@ test("replays a Portal 1 handoff card and shows the live run in the real UI", as
 test("kill aborts an in-flight Next click before it sends the portal action", async () => {
   const portal = express();
   const clickStarted = deferred();
-  const releaseClick = deferred();
+  const launchWorker = browserWorker.createBrowserWorker;
+  const launch = vi.spyOn(browserWorker, "createBrowserWorker").mockImplementationOnce(async (...args) => {
+    const worker = await launchWorker(...args);
+    const click = worker.click;
+    worker.click = (...clickArgs) => {
+      const pending = click(...clickArgs);
+      clickStarted.resolve();
+      return pending;
+    };
+    return worker;
+  });
+  cleanup.push(async () => launch.mockRestore());
   let actionHits = 0;
   portal.get("/", (_req, res) => res.send(`
     <h1>Triangle Youth AI</h1><p>High school students ages 14-18 in NC.
@@ -169,30 +182,17 @@ test("kill aborts an in-flight Next click before it sends the portal action", as
   `));
   portal.get("/apply", (_req, res) => res.send(`
     <h1>Step 1: Applicant Info</h1>
-    <form method="post" action="/action" style="margin-top: 2000px">
-      <button type="submit">Next</button>
+    <form method="post" action="/apply/step1">
+      <button type="submit" disabled>Next</button>
     </form>
-    <div id="overlay" style="position: fixed; inset: 0"></div>
-    <script>
-      addEventListener('scroll', async () => {
-        await fetch('/click-started');
-        document.getElementById('overlay').remove();
-      }, { once: true });
-    </script>
   `));
-  portal.get("/click-started", async (_req, res) => {
-    clickStarted.resolve();
-    await releaseClick.promise;
-    res.sendStatus(204);
-  });
-  portal.post("/action", (_req, res) => {
+  portal.post("/apply/step1", (_req, res) => {
     actionHits++;
     res.sendStatus(204);
   });
   const server = portal.listen(0, "127.0.0.1");
   await once(server, "listening");
   cleanup.push(async () => {
-    releaseClick.resolve();
     const closed = once(server, "close");
     server.close();
     server.closeAllConnections();
@@ -210,11 +210,11 @@ test("kill aborts an in-flight Next click before it sends the portal action", as
     filling.then(() => { throw new Error("Fill ended before the browser attempted the click"); }),
   ]);
   await api.post("/api/kill").send({ runId }).expect(204);
-  releaseClick.resolve();
   await expect(filling).rejects.toMatchObject({ name: "AbortError" });
   expect(allowed(await registry.invoke("track_status", {}, context)).status).toBe("killed");
   const events = await trace.readRun(runId);
-  expect(events).toContainEqual(expect.objectContaining({ type: "KILLED_BY_USER", tool: "click" }));
+  expect(events.filter((event) => event.type === "KILLED_BY_USER")).toHaveLength(1);
+  expect(events).toContainEqual(expect.objectContaining({ type: "STEP", tool: "click", error: expect.any(String) }));
   expect(events.filter((event) => event.type === "RUN_STATUS" && event.status === "killed")).toHaveLength(1);
   expect(actionHits).toBe(0);
 }, 20_000);

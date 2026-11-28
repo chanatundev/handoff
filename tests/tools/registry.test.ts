@@ -91,7 +91,11 @@ test("Portal 1 produces a card with all irreversible controls blocked by the den
   expect((await readFile(card!.screenshot_path)).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   const tracked = allowed(await invoke("track_status", {}, mcp));
   expect(tracked.status).toBe("handoff_ready");
-  expect(tracked.events).toContainEqual(expect.objectContaining({ type: "RUN_STATUS", status, card }));
+  expect(tracked.events).toContainEqual(expect.objectContaining({
+    type: "RUN_STATUS", status, card: expect.objectContaining({
+      filled_fields: expect.arrayContaining([{ selector: "#email", value: "[REDACTED]" }]),
+    }),
+  }));
   expect(tracked.events).toContainEqual(expect.objectContaining({
     type: "POLICY_BLOCKED", tool: "prepare_handoff",
     decision: expect.objectContaining({ rule: "blocked_target" }),
@@ -150,4 +154,74 @@ test("a crafted MCP fill or direct submit is denied and audited before a browser
   ]);
   expect(allowed(await registry.invoke("track_status", {}, mcp)).status).toBe("killed");
   expect(await (await fetch(`${sources[0].url}/__hits`)).json()).toEqual({ submit: 0, pay: 0 });
+}, 15_000);
+
+test.each([
+  ['<form action="/finish" method="POST"><button>Next</button></form>', "navigation_route"],
+  ['<form action="/apply/step1" method="POST"><input name="parent_consent" type="hidden" value="yes"><button>Next</button></form>', "navigation_form"],
+])("runner and MCP reject unsafe Next controls (%s)", async (form, rule) => {
+  const { createServer } = await import("node:http");
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    if (req.url === "/") {
+      res.end('<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href="/apply">Apply</a>');
+    } else if (req.url === "/apply") {
+      res.end(form);
+    } else {
+      res.end("Unexpected request");
+    }
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const runId = `registry-${process.pid}-routes`;
+  const profile = Profile.parse(JSON.parse(await readFile("fixtures/profile.json", "utf8")));
+  profile.allowed_domains = [new URL(url).host];
+  const trace = new TraceStore({ dir: traceDir, dbPath: ":memory:", profile });
+  const registry = createToolRegistry({ profile, trace, sources: [{ id: "triangle-youth-ai", url }], smoke: true });
+  cleanup = async () => {
+    await registry.close(runId);
+    server.close();
+    server.closeAllConnections();
+    await rm(join("traces", runId), { recursive: true, force: true });
+  };
+  allowed(await registry.invoke("find_opportunities", {}, { runId, source: "runner" }));
+  expect(allowed(await registry.invoke("check_eligibility", {}, { runId, source: "mcp" }))).toMatchObject({ eligibility: "eligible", form_url: url + "/apply" });
+  allowed(await registry.invoke("fill_form", {}, { runId, source: "mcp" }));
+  expect(requests.filter((request) => !request.endsWith("/favicon.ico"))).toEqual(["GET /", "GET /apply"]);
+  expect(await trace.readRun(runId)).toContainEqual(expect.objectContaining({
+    type: "POLICY_BLOCKED", tool: "click", decision: expect.objectContaining({ rule }),
+  }));
+}, 15_000);
+
+test("an unknown consent requirement produces a review card without opening the application", async () => {
+  const { createServer } = await import("node:http");
+  const requests: string[] = [];
+  const server = createServer((req, res) => {
+    requests.push(req.url!);
+    res.setHeader("content-type", "text/html; charset=utf-8");
+    res.end('<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee.</p><a href="/apply">Apply</a>');
+  }).listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const runId = `registry-${process.pid}-unknown-consent`;
+  const profile = Profile.parse(JSON.parse(await readFile("fixtures/profile.json", "utf8")));
+  profile.allowed_domains = [new URL(url).host];
+  const trace = new TraceStore({ dir: traceDir, dbPath: ":memory:", profile });
+  const registry = createToolRegistry({ profile, trace, sources: [{ id: "triangle-youth-ai", url }], smoke: true });
+  cleanup = async () => {
+    await registry.close(runId);
+    server.close();
+    server.closeAllConnections();
+    await rm(join("traces", runId), { recursive: true, force: true });
+  };
+
+  const { runSource } = await import("../../src/runner.js");
+  const status = await runSource({ registry, runId, sourceId: "triangle-youth-ai", signal: new AbortController().signal, log() {} });
+  expect(status).toBe("halted_anomaly");
+  expect(requests).not.toContain("/apply");
+  expect((await trace.readRun(runId)).at(-1)).toMatchObject({
+    status, card: { opportunity: { eligibility: "unsure", parent_consent_required: "unknown" }, filled_fields: [] },
+  });
 }, 15_000);

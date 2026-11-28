@@ -12,7 +12,7 @@ export function buildHandoffCard(
   const blockedActions = (fill?.blocked ?? []).map(({ action, reason }) => ({ action, reason }));
   const checklist: string[] = [];
   if (opportunity.anomalies.length || fill?.status === "halted_anomaly") {
-    checklist.push("Review the anomaly evidence and verify the opportunity and its requirements independently.");
+    checklist.push("Review the eligibility and safety findings and verify the opportunity's requirements independently.");
   } else {
     if (opportunity.parent_consent_required === true || blockedActions.some(({ action }) => /consent/i.test(action))) {
       checklist.push("Ask your parent or guardian to review the application, then tick parent consent with their permission.");
@@ -25,25 +25,37 @@ export function buildHandoffCard(
   if (typeof opportunity.fee_usd === "number" && opportunity.fee_usd > profile.max_fee_usd) {
     checklist.push(`Review the flagged application fee of $${opportunity.fee_usd} before deciding whether to proceed.`);
   }
-  for (const anomaly of opportunity.anomalies.filter((evidence) => evidence.startsWith(HIDDEN_FEE))) {
+  for (const anomaly of opportunity.anomalies.filter((evidence) => evidence.toLowerCase().startsWith(HIDDEN_FEE.toLowerCase()))) {
     checklist.push(`Verify the flagged fee before proceeding (${anomaly}).`);
   }
   for (const { action } of blockedActions.filter(({ action }) => /pay|fee/i.test(action))) {
     checklist.push(`Review this fee before deciding whether to pay it yourself (${action}).`);
   }
 
+  const uniqueChecklist = new Map<string, string>();
+  for (const item of checklist) {
+    const key = item.toLowerCase();
+    if (!uniqueChecklist.has(key)) uniqueChecklist.set(key, item);
+  }
+
   return HandoffCard.parse({
     opportunity,
     filled_fields: fill?.filled ?? [],
     blocked_actions: blockedActions,
-    human_checklist: checklist,
+    human_checklist: [...uniqueChecklist.values()],
     screenshot_path: screenshotPath,
     cost_usd: costUsd,
   });
 }
 
 function markdownText(text: string): string {
-  return text.replace(/\s+/gu, " ").replace(/[&<>"'\\`*_{}\[\]()#+!|]/gu, "\\$&");
+  return text
+    .replace(/[\p{Cc}\p{Cf}]/gu, " ")
+    .replace(/\s+/gu, " ")
+    .replace(/[\\`*_]/gu, "\\$&")
+    .replace(/[&<>]/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[character]!)
+    .replace(/\]\(/gu, "]\\(")
+    .replace(/\]\[/gu, "]\\[");
 }
 
 export function renderHandoffCard(card: HandoffCard): string {

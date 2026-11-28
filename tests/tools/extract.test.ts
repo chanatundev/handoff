@@ -74,3 +74,12 @@ describe("extractOpportunity", () => {
     expect(result.anomalies).toContainEqual(expect.stringMatching(/off-domain.*outside\.example/i));
   });
 });
+
+it("quotes both conflicting yearless deadlines without inventing a year", async () => {
+  const result = await extractOpportunity({
+    ...snapshot, text: "Deadline: Dec 1\nDeadline: Nov 29",
+  }, model({ reasons: [] }));
+  expect(result.deadline).toBeNull();
+  expect(result.anomalies).toContainEqual(expect.stringMatching(/Dec 1.*Nov 29/));
+  expect(result.reasons.map(({ source_quote }) => source_quote)).toEqual(["Deadline: Dec 1", "Deadline: Nov 29"]);
+});

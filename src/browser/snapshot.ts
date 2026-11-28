@@ -63,6 +63,14 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
         type,
         label: referencedLabel || ariaLabel || labels || text || "",
         formAction,
+        formMethod: submit && element.form
+          ? (element.getAttribute("formmethod") ?? element.form.getAttribute("method") ?? "get").toUpperCase()
+          : undefined,
+        formFields: submit && element.form ? Array.from(
+          // Named controls can shadow the form's elements property.
+          Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements")!.get!.call(element.form) as HTMLFormControlsCollection,
+        ).flatMap((control) => [control.getAttribute("name"), control.getAttribute("dirname")]
+          .filter((name): name is string => Boolean(name))) : undefined,
         submitValue: submit ? element.value : undefined,
         name: element.getAttribute("name") ?? undefined,
         id: element.getAttribute("id") ?? undefined,
@@ -82,19 +90,14 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
   }));
 
   const hidden: string[] = [];
-  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      return node.parentElement?.closest("script, style, noscript")
-        ? NodeFilter.FILTER_REJECT
-        : NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   const { scrollWidth, scrollHeight } = document.documentElement;
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const value = node.textContent ?? "";
     if (!value.trim()) continue;
     const parent = node.parentElement!;
+    if (parent.closest("script, style, noscript")) continue;
     range.selectNodeContents(node);
     const rect = range.getBoundingClientRect();
     const inDocument = rect.width > 0 && rect.height > 0

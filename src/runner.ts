@@ -33,7 +33,7 @@ export async function runSource({
       policy_result: null, cost_usd: 0, screenshot_path: null, error,
     });
 
-  let killing: Promise<void> | undefined;
+  let killing: Promise<boolean> | undefined;
   const abort = addAbortListener(signal, () => {
     killing = registry.kill(runId);
     void killing.catch(() => {});
@@ -64,14 +64,23 @@ export async function runSource({
     const events = await registry.trace.readRun(runId);
     const last = events.filter((event): event is Extract<TraceEvent, { type: "RUN_STATUS" }> =>
       event.type === "RUN_STATUS").at(-1);
-    if (last?.status === "killed") {
-      log("  killed");
+    if (last?.status === "killed" || last?.status === "halted_anomaly") {
+      log(`  ${last.status}`);
+      return last.status;
+    }
+    if (signal.aborted) {
+      await registry.trace.write({
+        ...context, type: "KILLED_BY_USER", timestamp: new Date().toISOString(),
+        step: null, tool: null, input: null, observation: null, decision: null,
+        policy_result: null, cost_usd: 0, screenshot_path: null, error: null,
+      });
+      await recordStatus("killed");
       return "killed";
     }
     const message = error instanceof Error ? error.message : String(error);
     if (last?.status === "running") await recordStatus("failed", message);
     log(`  failed · ${message}`);
-    return signal.aborted ? "killed" : "failed";
+    return "failed";
   } finally {
     abort[Symbol.dispose]();
     try {

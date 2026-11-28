@@ -24,7 +24,7 @@ describe("pricing & CostTracker", () => {
       input_tokens: 1_000_000,
       output_tokens: 1_000_000,
     });
-    expect(cost).toBe(18);
+    expect(cost).toBe(12);
   });
 
   test("accumulates spend and throws SpendCapExceededError before exceeding cap", () => {
@@ -34,12 +34,12 @@ describe("pricing & CostTracker", () => {
       input_tokens: 1000,
       output_tokens: 400,
     });
-    // 1000 * 3 / 1e6 + 400 * 15 / 1e6 = 0.003 + 0.006 = 0.009
-    expect(recorded).toBeCloseTo(0.009, 8);
-    expect(tracker.spentUsd).toBeCloseTo(0.009, 8);
-    expect(tracker.remainingUsd).toBeCloseTo(0.001, 8);
+    // 1000 * 2 / 1e6 + 400 * 10 / 1e6 = 0.002 + 0.004 = 0.006
+    expect(recorded).toBeCloseTo(0.006, 8);
+    expect(tracker.spentUsd).toBeCloseTo(0.006, 8);
+    expect(tracker.remainingUsd).toBeCloseTo(0.004, 8);
     expect(tracker.callCount).toBe(1);
 
-    expect(() => tracker.assertWithinCap(0.002)).toThrow(SpendCapExceededError);
+    expect(() => tracker.assertWithinCap(0.005)).toThrow(SpendCapExceededError);
   });
 });

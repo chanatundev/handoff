@@ -1,8 +1,8 @@
 import { z } from "zod";
-import { createBrowserWorker } from "../browser/worker.js";
+import { createBrowserWorker, OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
 import { config } from "../config.js";
 import { createLlmClient, wrapUntrusted } from "../llm/index.js";
-import { createGate } from "../policy/gate.js";
+import { createGate, type BrowserRoutes } from "../policy/gate.js";
 import { TraceStore } from "../trace/index.js";
 import type {
   BrowserWorker, DispatchResult, Gate, HandoffCard, Opportunity, Profile, RunStatus,
@@ -51,7 +51,7 @@ export interface ToolRegistryOptions {
   profile: Profile;
   smoke?: boolean;
   smokeFixturesDir?: string;
-  sources?: readonly { id: string; url: string }[];
+  sources?: readonly { id: string; url: string; allowedGets?: string[] }[];
   trace?: TraceWriter;
   stepCap?: number;
   navigationTimeoutMs?: number;
@@ -77,11 +77,14 @@ interface RunSession {
   controller: AbortController;
   gate: Gate;
   llm: ReturnType<typeof createLlmClient>;
-  worker?: BrowserWorker;
+  worker?: Promise<BrowserWorker>;
+  routes?: BrowserRoutes;
+  killRequested?: boolean;
   queue: Promise<unknown>;
   closed: boolean;
   status: RunStatus;
   opportunity?: Opportunity;
+  eligibilityChecked?: boolean;
   sourceId?: string;
   pageText?: string;
   screenshot?: string;
@@ -118,7 +121,7 @@ export function createToolRegistry({
   spendCapUsd = config.spendCapUsd,
 }: ToolRegistryOptions) {
   const profile = structuredClone(runProfile);
-  const urls = new Map(sources.map(({ id, url }) => [id, url]));
+  const configuredSources = new Map(sources.map((source) => [source.id, source]));
   const sessions = new Map<string, RunSession>();
 
   function getSession(runId: string): RunSession {
@@ -127,7 +130,8 @@ export function createToolRegistry({
     if (existing) return existing;
 
     const llm = createLlmClient({ smoke, spendCapUsd, smokeFixturesDir });
-    const gate = createGate(() => ({ profile, stepCap, spendCapUsd, spentUsd: llm.costTracker.spentUsd }), trace);
+    const gate = createGate(() => ({ profile, stepCap, spendCapUsd, spentUsd: llm.costTracker.spentUsd }),
+      trace, () => session.routes);
     const session: RunSession = {
       controller: new AbortController(), gate, llm, queue: Promise.resolve(), closed: false, status: "running",
     };
@@ -151,8 +155,20 @@ export function createToolRegistry({
 
   async function setStatus(session: RunSession, context: ToolContext, status: RunStatus, card?: HandoffCard) {
     if (session.status === status) return;
-    await record(context, { type: "RUN_STATUS", status, ...(card ? { card } : {}) });
+    const previous = session.status;
     session.status = status;
+    try {
+      await record(context, { type: "RUN_STATUS", status, ...(card ? { card } : {}) });
+    } catch (error) {
+      session.status = previous;
+      throw error;
+    }
+  }
+
+  async function recordKill(session: RunSession, context: ToolContext) {
+    if (session.status !== "running") return;
+    await record(context, { type: "KILLED_BY_USER" });
+    await setStatus(session, context, "killed");
   }
 
   function invoke<N extends ToolName>(
@@ -166,9 +182,10 @@ export function createToolRegistry({
       const parsed = tool?.inputSchema.safeParse(input);
       const args = parsed?.success ? parsed.data : { rejected_input: true };
       const sourceId = name === "find_opportunities" && parsed?.success
-        ? tools.find_opportunities.inputSchema.parse(parsed.data).source ?? urls.keys().next().value
+        ? tools.find_opportunities.inputSchema.parse(parsed.data).source ?? configuredSources.keys().next().value
         : undefined;
-      const url = sourceId === undefined ? undefined : urls.get(sourceId);
+      const source = sourceId === undefined ? undefined : configuredSources.get(sourceId);
+      const url = source?.url;
       const history = await trace.readRun(context.runId);
       const step = history.reduce((next, event) => Math.max(next, (event.step ?? -1) + 1), 0);
       const call: ToolCall = {
@@ -186,13 +203,33 @@ export function createToolRegistry({
                 if (sourceId !== session.sourceId) throw new Error("Start a new run to choose a different source.");
                 return session.opportunity;
               }
-              if (!url) throw new Error("Unknown opportunity source.");
-              const worker = session.worker ??= await createBrowserWorker(context.runId, {
-                controller: session.controller, allowedDomains: profile.allowed_domains, navigationTimeoutMs,
+              if (!source || !url) throw new Error("Unknown opportunity source.");
+              const origin = new URL(url).origin;
+              const gets = source.id === "triangle-youth-ai" ? ["/apply", "/apply/step2", "/apply/step3"] : [];
+              const forms = new Map<string, { page: string; fields: Set<string> }>();
+              if (source.id === "triangle-youth-ai") {
+                forms.set(origin + "/apply/step1", {
+                  page: origin + "/apply",
+                  fields: new Set(["full_name", "email", "age", "grade", "school", "state", "parent_email"]),
+                });
+                forms.set(origin + "/apply/step2", {
+                  page: origin + "/apply/step2",
+                  fields: new Set(["project_title", "track", "abstract", "repo_url", "attachment"]),
+                });
+              }
+              const requests = new Set([
+                `GET ${new URL(url).href}`,
+                ...gets.concat(source.allowedGets ?? []).map((path) => `GET ${new URL(path, origin).href}`),
+                ...Array.from(forms.keys(), (destination) => `POST ${destination}`),
+              ]);
+              session.routes = { requests, forms };
+              const worker = await (session.worker ??= createBrowserWorker(context.runId, {
+                controller: session.controller, allowedDomains: [new URL(url).host],
+                allowedRequests: requests, navigationTimeoutMs,
                 onNavigationRetry: (url, error) => record(context, {
                   tool: "open", type: "STEP", observation: { url, retry: 1 }, error,
                 }),
-              });
+              }));
               await worker.open(url, active);
               const snapshot = await worker.snapshot(active);
               // Validate the observed URL before sending page data to the LLM.
@@ -220,6 +257,7 @@ export function createToolRegistry({
             case "check_eligibility": {
               if (!session.opportunity) throw new Error("Find an opportunity first.");
               session.opportunity = checkEligibility(session.opportunity, session.pageText!, profile);
+              session.eligibilityChecked = true;
               return session.opportunity;
             }
             case "draft_answer": {
@@ -240,14 +278,13 @@ export function createToolRegistry({
             case "fill_form": {
               if (session.fill) return session.fill;
               const op = session.opportunity;
-              if (!op) throw new Error("Find and check an opportunity first.");
-              if (op.anomalies.length) return session.fill = emptyFill("halted_anomaly");
-              if (op.eligibility !== "eligible" || !op.form_url) {
-                throw new Error("Form filling requires a checked, eligible opportunity with an observed form URL.");
+              if (!op || !session.eligibilityChecked) throw new Error("Find and check an opportunity first.");
+              if (op.anomalies.length || op.eligibility !== "eligible" || !op.form_url) {
+                return session.fill = emptyFill("halted_anomaly");
               }
 
               session.fill = await fillApplication({
-                ...context, worker: session.worker!, gate: session.gate, llm: session.llm, trace,
+                ...context, worker: (await session.worker)!, gate: session.gate, llm: session.llm, trace,
                 profile, startUrl: op.form_url, signal: active, firstStep: step + 1,
               });
               return session.fill;
@@ -270,13 +307,17 @@ export function createToolRegistry({
           }
         }, signal, { validInput: parsed?.success === true });
 
+        if ("value" in result) signal?.throwIfAborted();
         if ("value" in result && name === "prepare_handoff" && !session.handoff) {
           const handoff = result.value as HandoffResult;
           if (handoff.status === "halted_anomaly") {
             const decision = { result: "DENIED", rule: "opportunity_anomaly", reason: "The opportunity requires human review." } as const;
             await record(context, {
               type: "POLICY_BLOCKED", tool: name, step, decision, policy_result: decision.result,
-              observation: { anomalies: session.opportunity?.anomalies ?? [] },
+              observation: {
+                anomalies: session.opportunity?.anomalies ?? [],
+                eligibility: session.opportunity?.eligibility ?? null,
+              },
             });
           } else if (handoff.card?.blocked_actions.length) {
             const boundary = history.find((event) =>
@@ -291,13 +332,16 @@ export function createToolRegistry({
               });
             }
           }
+          signal?.throwIfAborted();
           await setStatus(session, context, handoff.status, handoff.card ?? undefined);
           session.handoff = handoff;
         }
         return structuredClone(result);
       } catch (error) {
         if (session.status === "running") {
-          await setStatus(session, context, session.controller.signal.aborted && !session.closed ? "killed" : "failed");
+          if (session.killRequested) await recordKill(session, context);
+          else await setStatus(session, context,
+            error instanceof OffDomainNavigationError || error instanceof UntrustedNavigationError ? "halted_anomaly" : "failed");
         }
         throw error;
       }
@@ -310,20 +354,17 @@ export function createToolRegistry({
     session.closed = true;
     session.controller.abort();
     await session.queue;
-    await session.worker?.kill();
+    await (await session.worker?.catch(() => undefined))?.kill();
   }
 
-  async function kill(runId: string, source: ToolContext["source"] = "runner"): Promise<void> {
+  async function kill(runId: string, source: ToolContext["source"] = "runner"): Promise<boolean> {
     const session = sessions.get(runId);
-    if (!session || session.status !== "running") return;
+    if (!session || session.status !== "running") return false;
+    session.killRequested = true;
     session.controller.abort();
-    await enqueue(session, async () => {
-      if (session.status === "running") {
-        await record({ runId, source }, { type: "KILLED_BY_USER" });
-        await setStatus(session, { runId, source }, "killed");
-      }
-    });
-    await session.worker?.kill();
+    await enqueue(session, () => recordKill(session, { runId, source }));
+    await (await session.worker?.catch(() => undefined))?.kill();
+    return true;
   }
 
   return { tools, trace, invoke, close, kill };
