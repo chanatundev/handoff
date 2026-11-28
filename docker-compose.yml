@@ -1,0 +1,9 @@
+services:
+  portal1:
+    build: ./mocks/triangle-youth-ai
+    ports:
+      - "4001:4001"
+  portal2:
+    build: ./mocks/trap-portal
+    ports:
+      - "4002:4002"

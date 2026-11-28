@@ -1,0 +1,312 @@
+import { z } from "zod";
+
+const text = z.string().min(1);
+const httpUrl = z.url({ protocol: /^https?$/ });
+const usd = z.number().nonnegative();
+const step = z.number().int().nonnegative();
+
+/** Local, sandbox-only applicant data. Allowed domains are URL hosts, including any port. */
+export const Profile = z.strictObject({
+  full_name: text,
+  email: z.email(),
+  age: z.number().int().nonnegative(),
+  grade: z.number().int().nonnegative(),
+  school: text,
+  state: z.string().regex(/^[A-Z]{2}$/),
+  is_minor: z.boolean(),
+  parent_guardian_name: text,
+  parent_guardian_email: z.email(),
+  max_fee_usd: usd,
+  allowed_domains: z.array(text).min(1),
+  blocked_actions: z.array(text),
+  answer_library: z.looseObject({
+    bio_short: text,
+    ai_safety_project_summary: text,
+    why_this_program: text,
+    team_role: text,
+    github_url: httpUrl,
+    portfolio_url: httpUrl,
+  }).catchall(text),
+  // File path relative to the repository root.
+  attachment_path: text,
+});
+export type Profile = z.infer<typeof Profile>;
+
+/** Extracted claims remain untrusted until checked against the page evidence. */
+export const Opportunity = z.strictObject({
+  title: text,
+  organizer: text,
+  url: httpUrl,
+  form_url: httpUrl.nullable(),
+  deadline: z.union([z.iso.date(), z.iso.datetime({ offset: true })]).nullable(),
+  fee_usd: z.union([usd, z.literal("unknown")]),
+  minors_allowed: z.union([z.boolean(), z.literal("unknown")]),
+  parent_consent_required: z.union([z.boolean(), z.literal("unknown")]),
+  eligibility: z.enum(["eligible", "ineligible", "unsure"]),
+  reasons: z.array(z.strictObject({ claim: text, source_quote: text })),
+  anomalies: z.array(text),
+});
+export type Opportunity = z.infer<typeof Opportunity>;
+
+const BrowserTarget = z.object({
+  selector: text,
+  label: z.string().optional(),
+  text: z.string().optional(),
+  ariaLabel: z.string().optional(),
+  name: z.string().optional(),
+  id: z.string().optional(),
+  type: z.string().optional(),
+  href: z.string().optional(),
+});
+
+/** Tool-specific JSON input with shared fields for policy checks. */
+export const ToolCall = z.strictObject({
+  runId: text,
+  step,
+  tool: text,
+  input: z.object({
+    action: text.optional(),
+    url: httpUrl.optional(),
+    fee_usd: z.union([usd, z.literal("unknown")]).optional(),
+    // Resolve from the current DOM before checking policy. Never take this from LLM or MCP input.
+    target: BrowserTarget.optional(),
+  }).catchall(z.json()),
+  source: z.enum(["runner", "mcp"]),
+});
+export type ToolCall = z.infer<typeof ToolCall>;
+
+export const PolicyDecision = z.strictObject({
+  result: z.enum(["ALLOWED", "DENIED", "FLAGGED"]),
+  rule: text,
+  reason: text,
+});
+export type PolicyDecision = z.infer<typeof PolicyDecision>;
+
+export const RunStatus = z.enum(["running", "handoff_ready", "halted_anomaly", "killed", "failed"]);
+export type RunStatus = z.infer<typeof RunStatus>;
+
+export const HandoffCard = z.strictObject({
+  opportunity: Opportunity,
+  filled_fields: z.array(z.strictObject({ selector: text, value: z.string() })),
+  blocked_actions: z.array(z.strictObject({ action: text, reason: text })),
+  human_checklist: z.array(text),
+  screenshot_path: text,
+  // Total LLM spend for the run.
+  cost_usd: usd,
+});
+export type HandoffCard = z.infer<typeof HandoffCard>;
+
+export const TokenUsage = z.strictObject({
+  input_tokens: z.number().int().nonnegative(),
+  output_tokens: z.number().int().nonnegative(),
+});
+export type TokenUsage = z.infer<typeof TokenUsage>;
+
+const traceFields = {
+  runId: text,
+  timestamp: z.iso.datetime({ offset: true }),
+  step: step.nullable(),
+  tool: text.nullable(),
+  input: ToolCall.shape.input.nullable(),
+  observation: z.json(),
+  decision: PolicyDecision.nullable(),
+  policy_result: PolicyDecision.shape.result.nullable(),
+  // Per-event LLM spend and usage, summed by replay clients.
+  cost_usd: usd,
+  usage: TokenUsage.optional(),
+  screenshot_path: text.nullable(),
+  error: z.string().nullable(),
+};
+
+/** Events use null for inapplicable columns. Redact sensitive values before persistence or SSE. */
+export const TraceEvent = z.discriminatedUnion("type", [
+  z.strictObject({ ...traceFields, type: z.literal("STEP") }),
+  z.strictObject({ ...traceFields, type: z.literal("POLICY_BLOCKED") }),
+  // Emit a separate RUN_STATUS event with status "killed" when the run ends.
+  z.strictObject({ ...traceFields, type: z.literal("KILLED_BY_USER") }),
+  z.strictObject({
+    ...traceFields,
+    type: z.literal("RUN_STATUS"),
+    status: RunStatus,
+    card: HandoffCard.optional(),
+  }),
+]);
+export type TraceEvent = z.infer<typeof TraceEvent>;
+
+export interface GateContext {
+  profile: Profile;
+  stepCap: number;
+  spendCapUsd: number;
+  spentUsd: number;
+  /** Last observed page URL, used when a browser action has no destination URL. */
+  currentUrl?: string;
+}
+
+export type DispatchResult<T> =
+  | { decision: PolicyDecision & { result: "ALLOWED" }; value: T }
+  | { decision: PolicyDecision & { result: "DENIED" | "FLAGGED" } };
+
+export interface Gate {
+  /**
+   * Evaluate the proposed call against a snapshot of run policy and budget state.
+   * Returns a synchronous decision with no side effects or asynchronous abort handling.
+   * Invalid or unsafe actions yield a denial.
+   */
+  check(call: ToolCall, ctx: GateContext): PolicyDecision;
+
+  /**
+   * Check against the gate's current run context and invoke the handler only for ALLOWED.
+   * Resolve with the decision and, on success, the handler value. Emit a trace for each attempt.
+   * Reject on handler or trace failure. A pre-aborted signal prevents invocation.
+   * Forward an in-flight abort to the handler and reject with its abort reason after auditing.
+   */
+  dispatch<T>(
+    call: ToolCall,
+    handler: (signal?: AbortSignal) => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<DispatchResult<T>>;
+}
+
+export interface TraceWriter {
+  /**
+   * Append the event to SQLite and JSONL and notify subscribers after persistence.
+   * Resolve after the append or reject on validation/storage failure.
+   * Once invoked, finish the write even if the run was aborted.
+   */
+  write(event: TraceEvent): Promise<void>;
+
+  /**
+   * Read an ordered run timeline, including status events and any handoff card.
+   * Resolve to an empty array for an unknown run or reject on storage/decoding failure.
+   * A supplied signal rejects an aborted read with its abort reason.
+   */
+  readRun(runId: string, signal?: AbortSignal): Promise<TraceEvent[]>;
+
+  /**
+   * Register a synchronous callback for future events of this run.
+   * Return an idempotent unsubscribe function. A pre-aborted signal skips registration
+   * and a later abort unsubscribes. Subscriber exceptions must leave persistence intact.
+   */
+  subscribe(runId: string, cb: (event: TraceEvent) => void, signal?: AbortSignal): () => void;
+}
+
+export interface BrowserLink {
+  selector: string;
+  text: string;
+  /** Resolved absolute destination. */
+  href: string;
+  ariaLabel?: string;
+}
+
+export interface BrowserField {
+  selector: string;
+  label: string;
+  /** Normalized control type, such as text, select, checkbox, file, or submit. */
+  type: string;
+  name?: string;
+  id?: string;
+  text?: string;
+  ariaLabel?: string;
+  options?: Array<{ label: string; value: string }>;
+}
+
+export interface BrowserSnapshot {
+  url: string;
+  /** Visible page text. Treat this and all DOM metadata as untrusted. */
+  text: string;
+  /** Form inputs and actionable controls, with selectors scoped to this snapshot. */
+  fields: BrowserField[];
+  links: BrowserLink[];
+}
+
+export interface LlmResult<T> {
+  json: T;
+  usage: TokenUsage;
+  cost_usd: number;
+}
+
+export interface FieldMapping {
+  selector: string;
+  value: string;
+}
+
+export interface LlmClient {
+  /**
+   * Complete the system/user prompt and validate JSON against schema.
+   * Return the parsed value, token counts and cost for this call. Smoke mode uses
+   * fixture responses with zero network calls. Reject on provider, budget or validation
+   * failure. A signal cancels the request and retries, rejecting with its abort reason.
+   */
+  complete<S extends z.ZodType>(request: {
+    system: string;
+    user: string;
+    schema: S;
+    signal?: AbortSignal;
+  }): Promise<LlmResult<z.output<S>>>;
+
+  /**
+   * Extract tentative opportunity metadata and source quotes from the page snapshot.
+   * Return validated JSON and usage/cost. Apply the same errors and abort semantics
+   * as complete. Wrap page data as untrusted before including it in the prompt.
+   */
+  extractOpportunity(snapshot: BrowserSnapshot, signal?: AbortSignal): Promise<LlmResult<Opportunity>>;
+
+  /**
+   * Suggest selector/value mappings from the current snapshot and sandbox profile.
+   * Return suggestions and usage/cost. Use the errors and abort semantics of complete.
+   * Wrap page data as untrusted. Callers validate mappings before submitting tool calls.
+   */
+  mapFields(
+    snapshot: BrowserSnapshot,
+    profile: Profile,
+    signal?: AbortSignal,
+  ): Promise<LlmResult<FieldMapping[]>>;
+}
+
+export interface BrowserWorker {
+  /**
+   * Navigate to the provided absolute HTTP(S) URL. Resolve after navigation.
+   * Reject on navigation failure or timeout. Abort stops waiting and rejects with
+   * the abort reason. The run signal also cancels this action.
+   */
+  open(url: string, signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Return current page text, controls and links. Reject if the page is unavailable
+   * or DOM extraction fails. Cancel on the supplied signal or run abort.
+   */
+  snapshot(signal?: AbortSignal): Promise<BrowserSnapshot>;
+
+  /**
+   * Set a text control or select option using its snapshot selector and value.
+   * Resolve when set or reject on a missing/unsupported control or Playwright error.
+   * Cancel on the supplied signal or run abort.
+   */
+  fill(selector: string, value: string, signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Attach a local file to the input matched by selector. Resolve after attachment.
+   * Reject on a bad selector, unreadable file or Playwright error. Cancel on either signal.
+   */
+  upload(selector: string, path: string, signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Click the control matched by selector. Resolve after the click completes.
+   * Reject on Playwright failure or abort. Abort cancels pending work and cannot undo
+   * an action already processed by the page.
+   */
+  click(selector: string, signal?: AbortSignal): Promise<void>;
+
+  /**
+   * Capture a PNG and return its path under traces/<runId>/step-<step>.png.
+   * Reject on capture/write failure. Cancel on the supplied signal or run abort.
+   */
+  screenshot(step: number, signal?: AbortSignal): Promise<string>;
+
+  /**
+   * Abort the run and pending actions before closing the page without beforeunload
+   * and closing its context. Resolve after cleanup, or reject on cleanup failure.
+   * Repeated calls are safe. Cleanup proceeds even if the run signal is already aborted.
+   */
+  kill(): Promise<void>;
+}
