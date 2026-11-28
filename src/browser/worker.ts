@@ -17,6 +17,7 @@ export async function createBrowserWorker(
   const runSignal = controller.signal;
   runSignal.throwIfAborted();
   const browser = await chromium.launch({
+    headless: process.env.HANDOFF_HEADED !== "1",
     handleSIGINT: false,
     handleSIGTERM: false,
     handleSIGHUP: false,

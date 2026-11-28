@@ -31,8 +31,7 @@ cli.command("run")
   .option("--no-dashboard", "Skip the dashboard")
   .option("--interval <minutes>", "Repeat after this many minutes", intervalMs)
   .action(async (options: RunOptions) => {
-    // Playwright reads PWDEBUG when first imported.
-    if (options.headed) process.env.PWDEBUG = "1";
+    if (options.headed) process.env.HANDOFF_HEADED = "1";
     const { runSource, exitCodes } = await import("./runner.js");
     const { createToolRegistry } = await import("./tools/index.js");
     const { Profile } = await import("./types.js");
