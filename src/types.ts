@@ -109,6 +109,7 @@ const traceFields = {
   timestamp: z.iso.datetime({ offset: true }),
   step: step.nullable(),
   tool: text.nullable(),
+  source: ToolCall.shape.source.optional(),
   input: ToolCall.shape.input.nullable(),
   observation: z.json(),
   decision: PolicyDecision.nullable(),
@@ -166,6 +167,7 @@ export interface Gate {
     call: ToolCall,
     handler: (signal?: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
+    options?: { validInput: boolean },
   ): Promise<DispatchResult<T>>;
 }
 

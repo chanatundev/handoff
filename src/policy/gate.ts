@@ -20,6 +20,8 @@ function deny(rule: string, reason: string): PolicyDecision & { result: "DENIED"
   return { result: "DENIED", rule, reason };
 }
 
+const invalidCall = () => deny("invalid_call", "The call does not match the tool call schema.");
+
 function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
   try {
     const url = new URL(value);
@@ -31,7 +33,7 @@ function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
   }
 }
 
-function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
+function evaluate(call: ToolCall, ctx: GateContext, validInput = true): PolicyDecision {
   const { action, url, fee_usd: fee, target } = call.input;
   const actionName = normalize(action);
   const toolName = normalize(call.tool);
@@ -40,6 +42,7 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
       return deny("blocked_action", "This action is reserved for a human.");
     }
   }
+  if (!validInput) return invalidCall();
 
   if (!target && (targetActions.has(actionName) || targetActions.has(toolName))) {
     return deny("missing_target", "Browser mutations require a target resolved from the current DOM.");
@@ -87,6 +90,11 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
     }
   }
 
+  // These tools report already collected state, even after the run reaches a cap.
+  if ((toolName === "track_status" || toolName === "prepare_handoff") && !action && !url && !target && fee === undefined) {
+    return { result: "ALLOWED", rule: "run_report", reason: "Report the current or completed run." };
+  }
+
   // Step indexes start at zero, so stepCap is the number of available steps.
   if (!Number.isSafeInteger(ctx.stepCap) || call.step >= ctx.stepCap) {
     return deny("step_cap", "The run has reached its step limit.");
@@ -104,8 +112,6 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
   }
   return { result: "ALLOWED", rule: "default_allow", reason: "The call passes the policy checks." };
 }
-
-const invalidCall = () => deny("invalid_call", "The call does not match the tool call schema.");
 
 async function invoke<T>(handler: (signal?: AbortSignal) => Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return handler();
@@ -136,6 +142,7 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
       call: ToolCall,
       handler: (signal?: AbortSignal) => Promise<T>,
       signal?: AbortSignal,
+      options?: { validInput: boolean },
     ) {
       const parsed = ToolCall.safeParse(call);
       const input = parsed.success
@@ -147,6 +154,7 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
         timestamp: new Date().toISOString(),
         step: Number.isSafeInteger(call?.step) && call.step >= 0 ? call.step : null,
         tool: typeof call?.tool === "string" && call.tool ? call.tool : null,
+        ...(parsed.success ? { source: parsed.data.source } : {}),
         input,
         observation: null,
         decision: null,
@@ -156,12 +164,10 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
         error: null,
       };
       try {
-        const decision = parsed.success ? evaluate(parsed.data, getContext()) : invalidCall();
+        const decision = parsed.success ? evaluate(parsed.data, getContext(), options?.validInput) : invalidCall();
         event.decision = decision;
         event.policy_result = decision.result;
         eventType = decision.result === "ALLOWED" ? "STEP" : "POLICY_BLOCKED";
-        signal?.throwIfAborted();
-
         if (decision.result !== "ALLOWED") {
           return { decision: { ...decision, result: decision.result } };
         }

@@ -21,9 +21,11 @@ interface FillOptions {
   profile: Profile;
   startUrl: string;
   signal?: AbortSignal;
+  source?: ToolCall["source"];
+  firstStep?: number;
 }
 
-interface FillResult {
+export interface FillResult {
   filled: FieldFill[];
   blocked: BlockedControl[];
   pages: number;
@@ -46,7 +48,7 @@ function identifies(field: BrowserField, pattern: RegExp): boolean {
 }
 
 export async function fillApplication({
-  runId, worker, gate, llm, trace, profile, startUrl, signal,
+  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep,
 }: FillOptions): Promise<FillResult> {
   const result: FillResult = {
     filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
@@ -60,7 +62,7 @@ export async function fillApplication({
   let step = 0;
 
   const makeCall = (tool: string, input: { url: string; target?: Target; value?: string }): ToolCall => ({
-    runId, step, tool, input: { action: tool, ...input }, source: "runner",
+    runId, step, tool, input: { action: tool, ...input }, source,
   });
   async function dispatch<T>(call: ToolCall, handler: (active?: AbortSignal) => Promise<T>) {
     signal?.throwIfAborted();
@@ -69,7 +71,7 @@ export async function fillApplication({
   }
   function record(event: Partial<Extract<TraceEvent, { type: "STEP" | "KILLED_BY_USER" }>>) {
     return trace.write({
-      runId, timestamp: new Date().toISOString(), step: null, tool: null,
+      runId, source, timestamp: new Date().toISOString(), step: null, tool: null,
       input: null, observation: null, decision: null, policy_result: null,
       cost_usd: 0, screenshot_path: null, error: null, type: "STEP", ...event,
     });
@@ -95,8 +97,8 @@ export async function fillApplication({
   }
 
   try {
-    const history = await trace.readRun(runId, signal);
-    step = history.reduce((nextStep, event) => Math.max(nextStep, (event.step ?? -1) + 1), 0);
+    step = firstStep ?? (await trace.readRun(runId, signal))
+      .reduce((nextStep, event) => Math.max(nextStep, (event.step ?? -1) + 1), 0);
     const opened = await dispatch(makeCall("open", { url: startUrl }), (active) => worker.open(startUrl, active));
     if (opened.decision.result !== "ALLOWED") return result;
 

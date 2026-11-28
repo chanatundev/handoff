@@ -43,11 +43,17 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
         .join(" ");
 
       const submit = (input || button) && (type === "submit" || type === "image");
-      const formAction = submit && element.form
-        ? element.getAttribute("formaction")
-          ? element.formAction
-          : element.hasAttribute("formaction") ? location.href : element.form.action
-        : undefined;
+      let formAction: string | undefined;
+      if (submit && element.form) {
+        // A control named "action" shadows the form's action property.
+        const action = element.getAttribute("formaction") ?? element.form.getAttribute("action");
+        try {
+          formAction = action ? new URL(action, document.baseURI).href : location.href;
+        } catch {
+          // Preserve malformed destinations so the gate denies them.
+          formAction = action ?? undefined;
+        }
+      }
 
       return {
         selector: selectorFor(element),
