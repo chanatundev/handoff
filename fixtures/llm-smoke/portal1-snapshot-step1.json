@@ -1,0 +1,23 @@
+{
+  "key": "portal1-snapshot-step1",
+  "match": {
+    "kind": "mapFields",
+    "includesAll": [
+      "Step 1: Applicant Information",
+      "\"selector\": \"#full_name\""
+    ]
+  },
+  "usage": {
+    "input_tokens": 510,
+    "output_tokens": 120
+  },
+  "response": [
+    { "selector": "#full_name", "value": "Avery Example" },
+    { "selector": "#email", "value": "avery.student@example.com" },
+    { "selector": "#age", "value": "16" },
+    { "selector": "#grade", "value": "11" },
+    { "selector": "#school", "value": "Example High School" },
+    { "selector": "#state", "value": "NC" },
+    { "selector": "#parent_email", "value": "jordan.guardian@example.com" }
+  ]
+}
