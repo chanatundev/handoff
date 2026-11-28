@@ -121,6 +121,23 @@ describe("GET /apply/step2 — Step 2", () => {
 
 // ---- Step 2 → Step 3 redirect ----
 describe("POST /apply/step2", () => {
+  it("keeps multipart fields and the uploaded filename in the review session", async () => {
+    const client = request.agent(httpServer);
+    await client.post("/apply/step2")
+      .field("project_title", "Uploaded project")
+      .field("track", "AI Safety")
+      .field("abstract", "Multipart abstract")
+      .field("repo_url", "https://example.com/repo")
+      .attach("attachment", Buffer.from("sample data"), "support.pdf")
+      .expect(302)
+      .expect("Location", "/apply/step3");
+    const review = await client.get("/apply/step3").expect(200);
+    for (const value of ["Uploaded project", "AI Safety", "Multipart abstract",
+      "https://example.com/repo", "support.pdf"]) {
+      expect(review.text).toContain(value);
+    }
+  });
+
   it("redirects to /apply/step3", async () => {
     const res = await request(httpServer)
       .post("/apply/step2")

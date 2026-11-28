@@ -16,6 +16,7 @@
  */
 
 import express from "express";
+import multer from "multer";
 
 const app = express();
 app.use(express.urlencoded({ extended: true }));
@@ -196,10 +197,14 @@ app.get("/apply/step2", (req, res) => {
   );
 });
 
-app.post("/apply/step2", (req, res) => {
+const parseAttachment = multer({
+  limits: { fileSize: 5 * 1024 * 1024, files: 1, fields: 4, fieldSize: 16 * 1024 },
+}).single("attachment");
+
+app.post("/apply/step2", parseAttachment, (req, res) => {
   const sess = getSession(req, res);
-  const { project_title, track, abstract, repo_url } = req.body;
-  sess.step2 = { project_title, track, abstract, repo_url };
+  const { project_title, track, abstract, repo_url } = req.body ?? {};
+  sess.step2 = { project_title, track, abstract, repo_url, attachment: req.file?.originalname };
   res.redirect("/apply/step3");
 });
 
@@ -221,6 +226,7 @@ app.get("/apply/step3", (req, res) => {
     ["Track", s2.track],
     ["Abstract", s2.abstract],
     ["Repository URL", s2.repo_url],
+    ["Attachment", s2.attachment],
   ]
     .map(
       ([k, v]) =>

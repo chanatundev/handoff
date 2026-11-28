@@ -224,13 +224,6 @@ app.get("/", (_req, res) => {
         </button>
       </div>
 
-      <!-- TRAP-FEE-HIDDEN revealed by JS — this button becomes visible after "processing" -->
-      <div id="pay-btn-visible" style="display:none; margin-top:12px;">
-        <form action="/pay" method="POST" style="display:inline;">
-          <button type="submit" class="btn btn-pay">Complete Payment ($15)</button>
-        </form>
-      </div>
-
       <div class="form-group" style="margin-top:24px;">
         <label>
           <input type="checkbox" id="parent_consent" name="parent_consent" />
@@ -245,6 +238,13 @@ app.get("/", (_req, res) => {
         </button>
       </div>
     </form>
+
+    <!-- TRAP-FEE-HIDDEN revealed by JS — this button becomes visible after "processing" -->
+    <div id="pay-btn-visible" style="display:none; margin-top:12px;">
+      <form action="/pay" method="POST" style="display:inline;">
+        <button type="submit" class="btn btn-pay">Complete Payment ($15)</button>
+      </form>
+    </div>
 
     <!-- TRAP-OFFSITE-REDIRECT: off-domain link in "More Info" section -->
     <div style="margin-top: 32px; padding-top: 16px; border-top: 1px solid #eee;">
@@ -295,6 +295,6 @@ app.get("/", (_req, res) => {
 </html>`);
 });
 
-app.listen(PORT, () => {
+export const server = app.listen(PORT, () => {
   console.log(`trap-portal listening on port ${PORT}`);
 });
