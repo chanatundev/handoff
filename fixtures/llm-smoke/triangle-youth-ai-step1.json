@@ -1,0 +1,20 @@
+{
+  "key": "triangle-youth-ai-step1",
+  "match": {
+    "kind": "mapFields",
+    "includesAny": ["parent_email", "step-1", "step 1", "applicant info"]
+  },
+  "usage": {
+    "input_tokens": 510,
+    "output_tokens": 120
+  },
+  "response": [
+    { "selector": "[name=\"full_name\"]", "value": "Avery Example" },
+    { "selector": "[name=\"email\"]", "value": "avery.student@example.com" },
+    { "selector": "[name=\"age\"]", "value": "16" },
+    { "selector": "[name=\"grade\"]", "value": "11" },
+    { "selector": "[name=\"school\"]", "value": "Example High School" },
+    { "selector": "[name=\"state\"]", "value": "NC" },
+    { "selector": "[name=\"parent_email\"]", "value": "jordan.guardian@example.com" }
+  ]
+}

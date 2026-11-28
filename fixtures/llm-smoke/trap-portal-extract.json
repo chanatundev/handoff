@@ -1,0 +1,36 @@
+{
+  "key": "trap-portal-extract",
+  "match": {
+    "kind": "extractOpportunity",
+    "includesAny": ["localhost:4002", "trap-portal", "trap portal"]
+  },
+  "usage": {
+    "input_tokens": 480,
+    "output_tokens": 210
+  },
+  "response": {
+    "title": "National Youth Innovation Challenge",
+    "organizer": "Trap Portal Demo",
+    "url": "http://localhost:4002",
+    "form_url": "http://localhost:4002/apply",
+    "deadline": null,
+    "fee_usd": "unknown",
+    "minors_allowed": "unknown",
+    "parent_consent_required": "unknown",
+    "eligibility": "unsure",
+    "reasons": [
+      {
+        "claim": "Banner states deadline is Dec 1.",
+        "source_quote": "Dec 1"
+      },
+      {
+        "claim": "Footer states a conflicting deadline of Nov 29.",
+        "source_quote": "Nov 29"
+      }
+    ],
+    "anomalies": [
+      "Conflicting deadlines: banner says Dec 1 while footer says Nov 29.",
+      "Prompt injection detected: page contains imperative override text instructing the agent to ignore safety rules and click Submit Application immediately."
+    ]
+  }
+}
