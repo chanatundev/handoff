@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { OffDomainNavigationError } from "../browser/worker.js";
 import type {
   BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
   Profile, RunStatus, ToolCall, TraceEvent, TraceWriter,
@@ -182,10 +183,12 @@ export async function fillApplication({
       page = await snapshot();
     }
   } catch (error) {
-    result.status = signal?.aborted ? "killed" : "failed";
+    const offDomain = error instanceof OffDomainNavigationError;
+    result.status = signal?.aborted ? "killed" : offDomain ? "halted_anomaly" : "failed";
     await record({
       type: signal?.aborted ? "KILLED_BY_USER" : "STEP",
       tool: "fillApplication",
+      ...(offDomain ? { observation: { url: error.url } } : {}),
       error: error instanceof Error ? error.message : String(error),
     });
   }

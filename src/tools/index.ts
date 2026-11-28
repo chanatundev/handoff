@@ -50,9 +50,11 @@ export interface ToolContext {
 export interface ToolRegistryOptions {
   profile: Profile;
   smoke?: boolean;
+  smokeFixturesDir?: string;
   sources?: readonly { id: string; url: string }[];
   trace?: TraceWriter;
   stepCap?: number;
+  navigationTimeoutMs?: number;
   spendCapUsd?: number;
 }
 
@@ -105,12 +107,14 @@ const draftSchema = z.strictObject({ answer: z.string().trim().min(1).refine((va
 export function createToolRegistry({
   profile: runProfile,
   smoke = false,
+  smokeFixturesDir,
   sources = [
     { id: "triangle-youth-ai", url: config.portal1Url },
     { id: "trap-portal", url: config.portal2Url },
   ],
   trace = new TraceStore({ profile: runProfile }),
   stepCap = config.stepCap,
+  navigationTimeoutMs,
   spendCapUsd = config.spendCapUsd,
 }: ToolRegistryOptions) {
   const profile = structuredClone(runProfile);
@@ -122,7 +126,7 @@ export function createToolRegistry({
     const existing = sessions.get(runId);
     if (existing) return existing;
 
-    const llm = createLlmClient({ smoke, spendCapUsd });
+    const llm = createLlmClient({ smoke, spendCapUsd, smokeFixturesDir });
     const gate = createGate(() => ({ profile, stepCap, spendCapUsd, spentUsd: llm.costTracker.spentUsd }), trace);
     const session: RunSession = {
       controller: new AbortController(), gate, llm, queue: Promise.resolve(), closed: false, status: "running",
@@ -183,7 +187,12 @@ export function createToolRegistry({
                 return session.opportunity;
               }
               if (!url) throw new Error("Unknown opportunity source.");
-              const worker = session.worker ??= await createBrowserWorker(context.runId, { controller: session.controller });
+              const worker = session.worker ??= await createBrowserWorker(context.runId, {
+                controller: session.controller, allowedDomains: profile.allowed_domains, navigationTimeoutMs,
+                onNavigationRetry: (url, error) => record(context, {
+                  tool: "open", type: "STEP", observation: { url, retry: 1 }, error,
+                }),
+              });
               await worker.open(url, active);
               const snapshot = await worker.snapshot(active);
               // Validate the observed URL before sending page data to the LLM.

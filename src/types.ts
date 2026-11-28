@@ -227,6 +227,7 @@ export interface BrowserSnapshot {
   /** Form inputs and actionable controls, with selectors scoped to this snapshot. */
   fields: BrowserField[];
   hiddenText: string;
+  comments?: string[];
   ariaLabels: string[];
   links: BrowserLink[];
 }

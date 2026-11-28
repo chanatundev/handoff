@@ -10,7 +10,8 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
-    "handoff": "tsx src/cli.ts"
+    "handoff": "tsx src/cli.ts",
+    "trap-pack": "tsx tests/trap-pack/report.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",

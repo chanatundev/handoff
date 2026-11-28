@@ -49,6 +49,7 @@ export async function extractOpportunity(
     ["visible text", snapshot.text.split("\n")],
     ["hidden text", snapshot.hiddenText.split("\n")],
     ["aria-label", snapshot.ariaLabels],
+    ["HTML comment", snapshot.comments ?? []],
   ] as const) {
     for (const evidence of entries) {
       if (injection.test(evidence)) anomalies.add("Prompt injection in " + source + ": " + evidence.trim());
