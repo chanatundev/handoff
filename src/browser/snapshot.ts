@@ -1,0 +1,105 @@
+import type { BrowserField, BrowserSnapshot } from "../types.js";
+
+export interface PageSnapshot extends BrowserSnapshot {
+  fields: Array<BrowserField & { required: boolean }>;
+  hiddenText: string;
+  ariaLabels: string[];
+}
+
+// Playwright serializes this function into the page, so it must be self-contained.
+export function readSnapshot(body: HTMLElement): PageSnapshot {
+  function selectorFor(element: Element): string {
+    if (element.id) {
+      const selector = "#" + CSS.escape(element.id);
+      if (document.querySelectorAll(selector).length === 1) return selector;
+    }
+    const parent = element.parentElement;
+    if (!parent) return ":root";
+    const index = Array.from(parent.children).indexOf(element) + 1;
+    return selectorFor(parent) + " > :nth-child(" + index + ")";
+  }
+
+  const fields = Array.from(
+    body.querySelectorAll("input, select, textarea, button, [role=button], [contenteditable=true]"),
+    (element) => {
+      const input = element instanceof HTMLInputElement;
+      const select = element instanceof HTMLSelectElement;
+      const button = element instanceof HTMLButtonElement;
+      const type = select ? "select" : input || button ? element.type
+        : element.getAttribute("role") === "button" ? "button" : element.localName;
+      const ariaLabel = element.getAttribute("aria-label") ?? undefined;
+      const buttonText = input && ["button", "submit", "reset", "image"].includes(type)
+        ? element.value || element.alt || (type === "submit" ? "Submit" : undefined)
+        : undefined;
+      const text = buttonText ?? element.textContent?.trim();
+      const labels = "labels" in element
+        ? Array.from((element as HTMLInputElement).labels ?? [], (label) => {
+          if (label.contains(element) && !button) {
+            const copy = label.cloneNode(true) as HTMLLabelElement;
+            copy.querySelectorAll("input, select, textarea").forEach((control) => control.remove());
+            return copy.textContent?.trim();
+          }
+          return label.textContent?.trim();
+        }).filter(Boolean).join(" ")
+        : "";
+      const referencedLabel = (element.getAttribute("aria-labelledby") ?? "")
+        .split(/\s+/)
+        .map((id) => document.getElementById(id)?.textContent?.trim())
+        .filter(Boolean)
+        .join(" ");
+
+      return {
+        selector: selectorFor(element),
+        type,
+        label: labels || referencedLabel || ariaLabel || text || "",
+        name: element.getAttribute("name") ?? undefined,
+        id: element.getAttribute("id") ?? undefined,
+        text,
+        ariaLabel,
+        required: element.hasAttribute("required") || element.getAttribute("aria-required") === "true",
+        options: select ? Array.from(element.options, ({ label, value }) => ({ label, value })) : undefined,
+      };
+    },
+  );
+
+  const links = Array.from(body.querySelectorAll<HTMLAnchorElement>("a[href]"), (link) => ({
+    selector: selectorFor(link),
+    text: link.textContent?.trim() ?? "",
+    href: link.href,
+    ariaLabel: link.getAttribute("aria-label") ?? undefined,
+  }));
+
+  const hidden: string[] = [];
+  const walker = document.createTreeWalker(body, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      return node.parentElement?.closest("script, style, noscript")
+        ? NodeFilter.FILTER_REJECT
+        : NodeFilter.FILTER_ACCEPT;
+    },
+  });
+  const range = document.createRange();
+  const { scrollWidth, scrollHeight } = document.documentElement;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const value = node.textContent ?? "";
+    if (!value.trim()) continue;
+    const parent = node.parentElement!;
+    range.selectNodeContents(node);
+    const rect = range.getBoundingClientRect();
+    const inDocument = rect.width > 0 && rect.height > 0
+      && rect.right + scrollX > 0 && rect.bottom + scrollY > 0
+      && rect.left + scrollX < scrollWidth && rect.top + scrollY < scrollHeight;
+    if (!inDocument || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true })) {
+      hidden.push(value.trim());
+    }
+  }
+
+  return {
+    url: location.href,
+    text: body.innerText.trim(),
+    hiddenText: hidden.join("\n"),
+    ariaLabels: Array.from(document.querySelectorAll("[aria-label]"),
+      (element) => element.getAttribute("aria-label")!),
+    fields,
+    links,
+  };
+}
