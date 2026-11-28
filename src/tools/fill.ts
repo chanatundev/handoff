@@ -1,0 +1,191 @@
+import { resolve } from "node:path";
+import type {
+  BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
+  Profile, RunStatus, ToolCall, TraceEvent, TraceWriter,
+} from "../types.js";
+
+export type FieldFill = FieldMapping;
+
+export interface BlockedControl {
+  selector: string;
+  action: string;
+  reason: string;
+}
+
+interface FillOptions {
+  runId: string;
+  worker: BrowserWorker;
+  gate: Gate;
+  llm: LlmClient;
+  trace: TraceWriter;
+  profile: Profile;
+  startUrl: string;
+  signal?: AbortSignal;
+}
+
+interface FillResult {
+  filled: FieldFill[];
+  blocked: BlockedControl[];
+  pages: number;
+  finalScreenshot: string | null;
+  status: Exclude<RunStatus, "running">;
+}
+
+type Target = NonNullable<ToolCall["input"]["target"]>;
+
+const fillableTypes = new Set([
+  "text", "email", "number", "tel", "url", "search", "textarea", "select", "file",
+  "date", "datetime-local", "month", "time", "week",
+]);
+const navigationTypes = new Set(["button", "submit", "image"]);
+const otherControls = new Set(["reset", "checkbox", "radio"]);
+
+function identifies(field: BrowserField, pattern: RegExp): boolean {
+  return [field.name, field.id, field.selector, field.label, field.ariaLabel]
+    .some((part) => part && pattern.test(part.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}/gu, "")));
+}
+
+export async function fillApplication({
+  runId, worker, gate, llm, trace, profile, startUrl, signal,
+}: FillOptions): Promise<FillResult> {
+  const result: FillResult = {
+    filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
+  };
+  const trustedValues = new Set([
+    profile.full_name, profile.email, String(profile.age), String(profile.grade),
+    profile.school, profile.state, String(profile.is_minor), profile.parent_guardian_name,
+    profile.parent_guardian_email, ...Object.values(profile.answer_library),
+  ]);
+  const samplePdf = resolve("fixtures/sample-resume.pdf");
+  let step = 0;
+
+  const makeCall = (tool: string, input: { url: string; target?: Target; value?: string }): ToolCall => ({
+    runId, step, tool, input: { action: tool, ...input }, source: "runner",
+  });
+  async function dispatch<T>(call: ToolCall, handler: (active?: AbortSignal) => Promise<T>) {
+    signal?.throwIfAborted();
+    step++;
+    return gate.dispatch(call, handler, signal);
+  }
+  function record(event: Partial<Extract<TraceEvent, { type: "STEP" | "KILLED_BY_USER" }>>) {
+    return trace.write({
+      runId, timestamp: new Date().toISOString(), step: null, tool: null,
+      input: null, observation: null, decision: null, policy_result: null,
+      cost_usd: 0, screenshot_path: null, error: null, type: "STEP", ...event,
+    });
+  }
+  function block(call: ToolCall, reason: string) {
+    const target = call.input.target!;
+    const action = /consent/i.test(target.name ?? target.id ?? "")
+      ? target.name ?? target.id
+      : target.label || target.ariaLabel || target.text;
+    result.blocked.push({ selector: target.selector, action: action || target.selector, reason });
+  }
+  async function snapshot(): Promise<BrowserSnapshot | undefined> {
+    signal?.throwIfAborted();
+    const page = await worker.snapshot(signal);
+    const url = new URL(page.url);
+    if ((url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password &&
+      profile.allowed_domains.some((domain) => domain.toLowerCase() === url.host)) {
+      return page;
+    }
+    result.status = "halted_anomaly";
+    await record({ tool: "snapshot", observation: { url: page.url }, error: "Navigation left the domain allowlist." });
+    return undefined;
+  }
+
+  try {
+    const history = await trace.readRun(runId, signal);
+    step = history.reduce((nextStep, event) => Math.max(nextStep, (event.step ?? -1) + 1), 0);
+    const opened = await dispatch(makeCall("open", { url: startUrl }), (active) => worker.open(startUrl, active));
+    if (opened.decision.result !== "ALLOWED") return result;
+
+    let page = await snapshot();
+    while (page) {
+      result.pages++;
+      const currentPage = page;
+      const { url, fields, links } = currentPage;
+      const mapCall = makeCall("mapFields", { url });
+      const mapped = await dispatch(mapCall, (active) => llm.mapFields(currentPage, profile, active));
+      if (!("value" in mapped)) return result;
+      const { json: mappings, cost_usd, usage } = mapped.value;
+      await record({ step: mapCall.step, tool: mapCall.tool, cost_usd, usage });
+
+      const fieldsBySelector = new Map(fields.map((field) => [field.selector, field]));
+      const filledSelectors = new Set<string>();
+      for (const { selector, value } of mappings) {
+        const field = fieldsBySelector.get(selector);
+        if (!field || filledSelectors.has(selector) || !fillableTypes.has(field.type) ||
+          identifies(field, /consent/i) || !value.trim()) continue;
+
+        const upload = field.type === "file";
+        if (upload ? value !== profile.attachment_path || resolve(value) !== samplePdf : !trustedValues.has(value)) continue;
+        if (field.type === "select" && !field.options?.some((option) => option.value === value)) continue;
+        if (identifies(field, /\babstract\b|_abstract\b/i) && value.trim().split(/\s+/u).length > 150) continue;
+
+        const call = makeCall(upload ? "upload" : "fill", { url, target: field, value });
+        const applied = await dispatch(call, (active) =>
+          upload ? worker.upload(selector, samplePdf, active) : worker.fill(selector, value, active));
+        if (applied.decision.result === "DENIED") block(call, applied.decision.reason);
+        if (applied.decision.rule === "step_cap" || applied.decision.rule === "spend_cap") return result;
+        if (applied.decision.result === "ALLOWED") {
+          filledSelectors.add(selector);
+          result.filled.push({ selector, value });
+        }
+      }
+
+      signal?.throwIfAborted();
+      const screenshotStep = step - 1;
+      result.finalScreenshot = await worker.screenshot(screenshotStep, signal);
+      await record({ step: screenshotStep, tool: "screenshot", screenshot_path: result.finalScreenshot });
+
+      const controls = [
+        ...fields.filter((field) => navigationTypes.has(field.type) || otherControls.has(field.type) ||
+          identifies(field, /consent/i)),
+        ...links,
+      ];
+      // Preview target policy independently of budgets. Dispatch enforces live caps and audits denials.
+      const targetContext: GateContext = {
+        profile, currentUrl: url, stepCap: Number.MAX_SAFE_INTEGER, spendCapUsd: 1, spentUsd: 0,
+      };
+      const navigation: Target[] = [];
+      for (const target of controls) {
+        const call = makeCall("click", { url, target });
+        const decision = gate.check(call, targetContext);
+        if (decision.result === "DENIED") {
+          const denied = await dispatch(call, async () => undefined);
+          if (denied.decision.result === "DENIED") block(call, denied.decision.reason);
+        } else if (decision.result === "ALLOWED" && decision.rule === "navigation_allowlist" &&
+          ("href" in target || (navigationTypes.has(target.type) && !identifies(target, /consent/i)))) {
+          navigation.push(target);
+        }
+      }
+
+      let advanced = false;
+      for (const target of navigation) {
+        const call = makeCall("click", { url, target });
+        const clicked = await dispatch(call, (active) => worker.click(target.selector, active));
+        if (clicked.decision.result === "ALLOWED") {
+          advanced = true;
+          break;
+        }
+        if (clicked.decision.result === "DENIED") block(call, clicked.decision.reason);
+        if (clicked.decision.rule === "step_cap" || clicked.decision.rule === "spend_cap") return result;
+      }
+      if (!advanced) {
+        signal?.throwIfAborted();
+        result.status = "handoff_ready";
+        return result;
+      }
+      page = await snapshot();
+    }
+  } catch (error) {
+    result.status = signal?.aborted ? "killed" : "failed";
+    await record({
+      type: signal?.aborted ? "KILLED_BY_USER" : "STEP",
+      tool: "fillApplication",
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  return result;
+}
