@@ -38,4 +38,4 @@ export {
   type SmokeMatchRule,
   type SmokePromptKind,
 } from "./smoke.js";
-export { wrapUntrusted } from "./untrusted.js";
+export { wrapUntrusted } from "../policy/gate.js";

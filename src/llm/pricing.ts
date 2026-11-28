@@ -50,18 +50,17 @@ export function calculateCostUsd(model: string, usage: TokenUsage): number {
 }
 
 /**
- * Conservative pre-flight estimate of a call's cost from prompt length (~4 chars/token)
- * plus a minimal expected output token allowance so spend-cap checks fire before overruns.
+ * Pre-flight cost estimate using prompt length (~4 chars/token) and an output token allowance.
  */
 export function estimateCallCostUsd(
   model: string,
   system: string,
   user: string,
-  expectedMinOutputTokens = 64,
+  outputTokens = 64,
 ): number {
   const estimatedInputTokens = Math.max(1, Math.ceil((system.length + user.length) / 4));
   return calculateCostUsd(model, {
     input_tokens: estimatedInputTokens,
-    output_tokens: expectedMinOutputTokens,
+    output_tokens: outputTokens,
   });
 }

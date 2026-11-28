@@ -57,6 +57,8 @@ const BrowserTarget = z.object({
   id: z.string().optional(),
   type: z.string().optional(),
   href: z.string().optional(),
+  formAction: z.string().optional(),
+  submitValue: z.string().optional(),
 });
 
 /** Tool-specific JSON input with shared fields for policy checks. */
@@ -208,6 +210,9 @@ export interface BrowserField {
   text?: string;
   ariaLabel?: string;
   options?: Array<{ label: string; value: string }>;
+  required: boolean;
+  formAction?: string;
+  submitValue?: string;
 }
 
 export interface BrowserSnapshot {
@@ -216,6 +221,8 @@ export interface BrowserSnapshot {
   text: string;
   /** Form inputs and actionable controls, with selectors scoped to this snapshot. */
   fields: BrowserField[];
+  hiddenText: string;
+  ariaLabels: string[];
   links: BrowserLink[];
 }
 

@@ -45,8 +45,8 @@ export class CostTracker {
     }
   }
 
-  estimateAndAssert(model: string, system: string, user: string): number {
-    const estimated = estimateCallCostUsd(model, system, user);
+  estimateAndAssert(model: string, system: string, user: string, outputTokens?: number): number {
+    const estimated = estimateCallCostUsd(model, system, user, outputTokens);
     this.assertWithinCap(estimated);
     return estimated;
   }

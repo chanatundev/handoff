@@ -4,21 +4,16 @@ import { chromium, errors } from "playwright";
 import type { BrowserContext, Page } from "playwright";
 import type { BrowserWorker } from "../types.js";
 import { readSnapshot } from "./snapshot.js";
-import type { PageSnapshot } from "./snapshot.js";
 
 interface WorkerOptions {
   controller?: AbortController;
   navigationTimeoutMs?: number;
 }
 
-interface PlaywrightWorker extends BrowserWorker {
-  snapshot(signal?: AbortSignal): Promise<PageSnapshot>;
-}
-
 export async function createBrowserWorker(
   runId: string,
   { controller = new AbortController(), navigationTimeoutMs = 10_000 }: WorkerOptions = {},
-): Promise<PlaywrightWorker> {
+): Promise<BrowserWorker> {
   const runSignal = controller.signal;
   runSignal.throwIfAborted();
   const browser = await chromium.launch();
@@ -83,6 +78,7 @@ export async function createBrowserWorker(
           // A timed-out goto can leave Chromium's previous navigation pending.
           await page.goto("about:blank", options);
         }
+        activeSignal.throwIfAborted();
         await page.goto(url, options);
       }
     }),
@@ -92,6 +88,7 @@ export async function createBrowserWorker(
       const field = page.locator(selector);
       const options = { signal: activeSignal };
       const select = await field.evaluate((element) => element.localName === "select", undefined, options);
+      activeSignal.throwIfAborted();
       if (select) {
         await field.selectOption({ value }, options);
       } else {

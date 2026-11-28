@@ -47,7 +47,12 @@ test.each<NonNullable<ToolCall["input"]["target"]>>([
   { selector: "#action", text: "Sub\u00admit" },
   { selector: "#action", text: "Su\u200bb\u200dmit" },
   { selector: "#action", text: "Ｓｕｂｍｉｔ" },
-  { selector: "#action", type: "submit", text: "Next" },
+  { selector: "#action", type: "submit", text: "Next applicant" },
+  { selector: "#action", type: "submit", text: "Next", ariaLabel: "Application" },
+  { selector: "#action", type: "submit", label: "Next", ariaLabel: "Submit" },
+  { selector: "#action", type: "submit", label: "Next", name: "submit" },
+  { selector: "#action", type: "submit", label: "Next", id: "submit" },
+  { selector: "#action", type: "submit", label: "Next", formAction: "http://localhost:4001/apply/submit" },
   { selector: "#action", label: "Continue", ariaLabel: "Pay now" },
   { selector: "#action", id: "parent_consent", type: "checkbox" },
   { selector: "#action", ariaLabel: "I am the guardian and give consent" },
@@ -60,12 +65,13 @@ test.each<NonNullable<ToolCall["input"]["target"]>>([
   }
 });
 
-test.each(["Next", " CONTINUE "])("allows safe navigation labeled %s", (text) => {
+test.each(["Next", " CONTINUE ", "Ｎｅｘｔ\u200b step", "Save \n and continue"])("allows safe navigation labeled %s", (text) => {
   const { gate } = setup();
-  const target = { selector: "#forward", text, type: "button" };
+  const target = { selector: "#forward", text, type: "submit" };
   expect(gate.check(call({ action: "click", target }), context)).toMatchObject({
     result: "ALLOWED", rule: "navigation_allowlist",
   });
+  expect(gate.check(call({ action: "fill", target }), context).result).toBe("DENIED");
 });
 
 test.each<ToolCall["input"]>([

@@ -15,11 +15,17 @@ const fixture = `
   <label>Year <select name="year"><option value="senior">Senior</option></select></label>
   <input type="file" id="attachment">
   <a href="/details" aria-label="Read more">Details</a>
-  <button id="continue" name="advance" aria-label="Next page" disabled>Continue</button>
+  <form action="/step2">
+    <button id="continue" name="advance" value="next" aria-label="Next page" disabled>Continue</button>
+    <button id="other" formaction="/review">Next</button>
+  </form>
   <script>
     const button = document.getElementById("continue");
     setTimeout(() => { button.disabled = false; }, 300);
-    button.onclick = () => setTimeout(() => fetch("/clicked"), 250);
+    button.onclick = (event) => {
+      event.preventDefault();
+      setTimeout(() => fetch("/clicked"), 250);
+    };
     window.onbeforeunload = () => fetch("/unloaded", { keepalive: true });
   </script>
 `;
@@ -72,7 +78,7 @@ test("captures page text, hidden DOM, ARIA labels, controls and absolute links",
   expect(snapshot.ariaLabels).toContain("Container instruction");
   expect(snapshot.fields).toEqual(expect.arrayContaining([
     expect.objectContaining({
-      label: "Applicant", name: "student", id: "applicant", type: "text",
+      label: "Student name", name: "student", id: "applicant", type: "text",
       ariaLabel: "Student name", required: true,
     }),
     expect.objectContaining({
@@ -81,6 +87,10 @@ test("captures page text, hidden DOM, ARIA labels, controls and absolute links",
     }),
     expect.objectContaining({
       name: "advance", id: "continue", type: "submit", text: "Continue", ariaLabel: "Next page",
+      label: "Next page", formAction: `${origin}/step2`, submitValue: "next",
+    }),
+    expect.objectContaining({
+      id: "other", label: "Next", formAction: `${origin}/review`,
     }),
   ]));
   expect(snapshot.links).toEqual([

@@ -1,13 +1,7 @@
-import type { BrowserField, BrowserSnapshot } from "../types.js";
-
-export interface PageSnapshot extends BrowserSnapshot {
-  fields: Array<BrowserField & { required: boolean }>;
-  hiddenText: string;
-  ariaLabels: string[];
-}
+import type { BrowserSnapshot } from "../types.js";
 
 // Playwright serializes this function into the page, so it must be self-contained.
-export function readSnapshot(body: HTMLElement): PageSnapshot {
+export function readSnapshot(body: HTMLElement): BrowserSnapshot {
   function selectorFor(element: Element): string {
     if (element.id) {
       const selector = "#" + CSS.escape(element.id);
@@ -48,10 +42,19 @@ export function readSnapshot(body: HTMLElement): PageSnapshot {
         .filter(Boolean)
         .join(" ");
 
+      const submit = (input || button) && (type === "submit" || type === "image");
+      const formAction = submit && element.form
+        ? element.getAttribute("formaction")
+          ? element.formAction
+          : element.hasAttribute("formaction") ? location.href : element.form.action
+        : undefined;
+
       return {
         selector: selectorFor(element),
         type,
-        label: labels || referencedLabel || ariaLabel || text || "",
+        label: referencedLabel || ariaLabel || labels || text || "",
+        formAction,
+        submitValue: submit ? element.value : undefined,
         name: element.getAttribute("name") ?? undefined,
         id: element.getAttribute("id") ?? undefined,
         text,

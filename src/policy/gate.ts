@@ -1,10 +1,11 @@
+import { addAbortListener } from "node:events";
 import { ToolCall } from "../types.js";
 import type { Gate, GateContext, PolicyDecision, TraceEvent, TraceWriter } from "../types.js";
 
 const forbiddenActions = new Set(["submit", "pay", "sign", "send_email", "overwrite"]);
 const targetActions = new Set(["click", "fill", "check", "uncheck", "select", "upload"]);
 const forbiddenTarget = /(submit|pay|checkout|purchase|sign|confirm registration|send)/i;
-const navigationLabels = new Set(["next", "continue"]);
+const navigationLabels = new Set(["next", "continue", "next step", "save and continue"]);
 
 function normalize(value: string | undefined): string {
   return (value ?? "")
@@ -45,7 +46,7 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
   }
 
   const currentUrl = !url || target ? ctx.currentUrl : undefined;
-  for (const candidate of [url, target?.href, currentUrl]) {
+  for (const candidate of [url, target?.href, target?.formAction, currentUrl]) {
     if (candidate !== undefined && !isAllowedUrl(candidate, ctx.profile.allowed_domains)) {
       return deny("allowed_domains", "URL must use HTTP(S) and an allowlisted host and port.");
     }
@@ -53,7 +54,7 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
 
   let allowedNavigation = false;
   if (target) {
-    const labels = [target.label, target.text, target.ariaLabel].map(normalize);
+    const labels = [target.label, target.ariaLabel, target.text].map(normalize);
     const attributes = [...labels, normalize(target.name), normalize(target.id)];
     const type = normalize(target.type);
     const consentMetadata = [...attributes, normalize(target.selector)].join(" ");
@@ -61,12 +62,29 @@ function evaluate(call: ToolCall, ctx: GateContext): PolicyDecision {
       return deny("consent", "Parent or guardian consent must be given by a human.");
     }
 
-    // Native submit can commit a form even when the button is labeled Next.
-    if (type === "submit" || attributes.some((value) => forbiddenTarget.test(value))) {
+    const label = labels.find(Boolean) ?? "";
+    allowedNavigation = (actionName || toolName) === "click" && navigationLabels.has(label);
+    const submits = type === "submit" || type === "image";
+    const metadata = [
+      ...attributes,
+      type === "submit" ? "" : type,
+      normalize(target.submitValue),
+      normalize(target.selector),
+      ...[target.href, target.formAction].flatMap((destination) => {
+        if (!destination) return [];
+        // The URL allowlist above already validated the scheme, host and syntax.
+        const { pathname, search, hash } = new URL(destination);
+        const route = pathname + search + hash;
+        try {
+          return [normalize(decodeURIComponent(route))];
+        } catch {
+          return [normalize(route)];
+        }
+      }),
+    ];
+    if (metadata.some((value) => forbiddenTarget.test(value)) || (submits && !allowedNavigation)) {
       return deny("blocked_target", "The target is associated with an irreversible action.");
     }
-    allowedNavigation = (actionName === "click" || toolName === "click") &&
-      labels.some((label) => navigationLabels.has(label));
   }
 
   // Step indexes start at zero, so stepCap is the number of available steps.
@@ -93,16 +111,17 @@ async function invoke<T>(handler: (signal?: AbortSignal) => Promise<T>, signal?:
   if (!signal) return handler();
   signal.throwIfAborted();
 
-  let onAbort!: () => void;
+  let listener: ReturnType<typeof addAbortListener> | undefined;
   const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
+    listener = addAbortListener(signal, () => reject(signal.reason));
   });
   try {
     const running = (async () => handler(signal))();
-    return await Promise.race([running, aborted]);
+    const value = await Promise.race([aborted, running]);
+    signal.throwIfAborted();
+    return value;
   } finally {
-    signal.removeEventListener("abort", onAbort);
+    listener?.[Symbol.dispose]();
   }
 }
 
@@ -159,7 +178,8 @@ export function createGate(getContext: () => GateContext, trace: Pick<TraceWrite
   };
 }
 
-export function wrapUntrusted(text: string): string {
+export function wrapUntrusted(text: string, label = "data"): string {
+  const tag = "untrusted_" + label.replace(/[^a-zA-Z0-9_-]/g, "_");
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  return `<untrusted_data>\n${escaped}\n</untrusted_data>`;
+  return `<${tag}>\n${escaped}\n</${tag}>`;
 }

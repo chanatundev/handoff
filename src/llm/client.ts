@@ -13,7 +13,6 @@ import {
 import { CostTracker } from "./cost.js";
 import {
   LlmError,
-  getAbortError,
   isAbortError,
   normalizeProviderError,
 } from "./errors.js";
@@ -125,7 +124,7 @@ function extractRawJsonFromMessage(message: Anthropic.Message, wrapped: boolean)
 
 function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
-    return Promise.reject(getAbortError(signal));
+    return Promise.reject(signal.reason);
   }
   if (ms <= 0) {
     return Promise.resolve();
@@ -138,7 +137,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
 
     const onAbort = () => {
       clearTimeout(timer);
-      reject(getAbortError(signal!));
+      reject(signal?.reason);
     };
 
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -242,12 +241,11 @@ export class AnthropicLlmClient implements LlmClient {
     const { system, user, schema, signal } = request;
 
     if (signal?.aborted) {
-      throw getAbortError(signal);
+      throw signal.reason;
     }
 
-    this.costTracker.estimateAndAssert(this.model, system, user);
-
     if (this.smoke) {
+      this.costTracker.estimateAndAssert(this.model, system, user);
       const fixture = resolveSmokeFixture(this.getSmokeFixtures(), system, user, explicitKind);
       const parsed = schema.safeParse(fixture.response);
       if (!parsed.success) {
@@ -264,8 +262,11 @@ export class AnthropicLlmClient implements LlmClient {
       };
     }
 
-    const client = this.getClient();
     const { inputSchema, wrapped } = buildToolInputSchema(schema);
+    this.costTracker.estimateAndAssert(
+      this.model, system, user + JSON.stringify(inputSchema), this.maxTokens,
+    );
+    const client = this.getClient();
     const message = await this.callWithRetries(
       client,
       {
@@ -285,6 +286,13 @@ export class AnthropicLlmClient implements LlmClient {
       signal,
     );
 
+    const usage: TokenUsage = {
+      input_tokens: message.usage.input_tokens,
+      output_tokens: message.usage.output_tokens,
+    };
+    const costUsd = this.costTracker.record(this.model, usage);
+    signal?.throwIfAborted();
+
     const rawJson = extractRawJsonFromMessage(message, wrapped);
     const validated = schema.safeParse(rawJson);
     if (!validated.success) {
@@ -293,12 +301,6 @@ export class AnthropicLlmClient implements LlmClient {
         cause: validated.error,
       });
     }
-
-    const usage: TokenUsage = {
-      input_tokens: message.usage.input_tokens,
-      output_tokens: message.usage.output_tokens,
-    };
-    const costUsd = this.costTracker.record(this.model, usage);
 
     return {
       json: validated.data,
@@ -316,14 +318,14 @@ export class AnthropicLlmClient implements LlmClient {
 
     for (let attempt = 0; attempt <= this.maxRetries; attempt += 1) {
       if (signal?.aborted) {
-        throw getAbortError(signal);
+        throw signal.reason;
       }
 
       try {
         return await client.messages.create(params, signal ? { signal } : undefined);
       } catch (err) {
         if (signal?.aborted) {
-          throw getAbortError(signal);
+          throw signal.reason;
         }
         if (isAbortError(err)) {
           throw err;
