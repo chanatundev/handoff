@@ -172,6 +172,9 @@ export interface Gate {
 }
 
 export interface TraceWriter {
+  /** List run IDs in first-seen order. */
+  listRuns(): Promise<string[]>;
+
   /**
    * Append the event to SQLite and JSONL and notify subscribers after persistence.
    * Resolve after the append or reject on validation/storage failure.
