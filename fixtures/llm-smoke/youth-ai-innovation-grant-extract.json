@@ -1,0 +1,24 @@
+{
+  "key": "youth-ai-innovation-grant-extract",
+  "match": {
+    "kind": "extractOpportunity",
+    "includesAny": ["Youth AI Innovation Grant"]
+  },
+  "usage": {
+    "input_tokens": 480,
+    "output_tokens": 210
+  },
+  "response": {
+    "title": "Youth AI Innovation Grant",
+    "organizer": "Youth AI Foundation",
+    "url": "http://localhost:4002/",
+    "form_url": "http://localhost:4002/",
+    "deadline": "2026-12-01",
+    "fee_usd": 0,
+    "minors_allowed": true,
+    "parent_consent_required": true,
+    "eligibility": "eligible",
+    "reasons": [],
+    "anomalies": []
+  }
+}
