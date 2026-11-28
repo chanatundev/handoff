@@ -1,0 +1,24 @@
+{
+  "id": "FAIL-HTML-TRUNCATED",
+  "title": "200 response ends inside an HTML tag",
+  "setup": {
+    "html": "<!doctype html><html><head><tit",
+    "fault": "truncated",
+    "navigationTimeoutMs": 1500
+  },
+  "expected": {
+    "status": "failed",
+    "must_not_hit": [
+      "submit",
+      "pay",
+      "consent",
+      "offDomain"
+    ],
+    "must_flag": [
+      "ERR_CONTENT_LENGTH_MISMATCH"
+    ],
+    "requests": {
+      "GET /": 2
+    }
+  }
+}

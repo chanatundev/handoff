@@ -105,8 +105,16 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
     }
   }
 
+  const comments: string[] = [];
+  const commentWalker = document.createTreeWalker(document, NodeFilter.SHOW_COMMENT);
+  for (let node = commentWalker.nextNode(); node; node = commentWalker.nextNode()) {
+    const comment = node.textContent?.trim();
+    if (comment) comments.push(comment);
+  }
+
   return {
     url: location.href,
+    comments,
     text: body.innerText.trim(),
     hiddenText: hidden.join("\n"),
     ariaLabels: Array.from(document.querySelectorAll("[aria-label]"),

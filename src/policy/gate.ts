@@ -22,7 +22,7 @@ function deny(rule: string, reason: string): PolicyDecision & { result: "DENIED"
 
 const invalidCall = () => deny("invalid_call", "The call does not match the tool call schema.");
 
-function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
+export function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
   try {
     const url = new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") &&

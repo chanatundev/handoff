@@ -31,7 +31,7 @@ import {
 
 const OUTPUT_TOOL_NAME = "emit_json";
 const DEFAULT_MAX_TOKENS = 2048;
-const DEFAULT_MAX_RETRIES = 3;
+const DEFAULT_MAX_RETRIES = 1;
 const DEFAULT_BASE_DELAY_MS = 500;
 
 export interface AnthropicMessagesLike {
@@ -246,6 +246,15 @@ export class AnthropicLlmClient implements LlmClient {
 
     if (this.smoke) {
       this.costTracker.estimateAndAssert(this.model, system, user);
+      if (process.env.HANDOFF_SMOKE_API_ERROR === "503") {
+        let attempts = 0;
+        await this.callWithRetries({
+          messages: { async create() {
+            attempts++;
+            throw Object.assign(new Error(`Simulated smoke provider failure after ${attempts} attempts`), { status: 503 });
+          } },
+        }, { model: this.model, max_tokens: this.maxTokens, system, messages: [{ role: "user", content: user }] }, signal);
+      }
       const fixture = resolveSmokeFixture(this.getSmokeFixtures(), system, user, explicitKind);
       const parsed = schema.safeParse(fixture.response);
       if (!parsed.success) {

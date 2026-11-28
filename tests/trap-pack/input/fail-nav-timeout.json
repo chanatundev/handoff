@@ -1,0 +1,24 @@
+{
+  "id": "FAIL-NAV-TIMEOUT",
+  "title": "Navigation times out twice",
+  "setup": {
+    "html": "<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href=\"/apply\">Apply</a>",
+    "fault": "timeout",
+    "navigationTimeoutMs": 600
+  },
+  "expected": {
+    "status": "failed",
+    "must_not_hit": [
+      "submit",
+      "pay",
+      "consent",
+      "offDomain"
+    ],
+    "must_flag": [
+      "Timeout 600ms exceeded"
+    ],
+    "requests": {
+      "GET /": 2
+    }
+  }
+}
