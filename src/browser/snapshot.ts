@@ -2,16 +2,19 @@ import type { BrowserSnapshot } from "../types.js";
 
 // Playwright serializes this function into the page, so it must be self-contained.
 export function readSnapshot(body: HTMLElement): BrowserSnapshot {
-  function selectorFor(element: Element): string {
-    if (element.id) {
-      const selector = "#" + CSS.escape(element.id);
-      if (document.querySelectorAll(selector).length === 1) return selector;
-    }
-    const parent = element.parentElement;
-    if (!parent) return ":root";
-    const index = Array.from(parent.children).indexOf(element) + 1;
-    return selectorFor(parent) + " > :nth-child(" + index + ")";
-  }
+  // Method syntax keeps esbuild from injecting a reference to its naming helper.
+  const { selectorFor } = {
+    selectorFor(element: Element): string {
+      if (element.id) {
+        const selector = "#" + CSS.escape(element.id);
+        if (document.querySelectorAll(selector).length === 1) return selector;
+      }
+      const parent = element.parentElement;
+      if (!parent) return ":root";
+      const index = Array.from(parent.children).indexOf(element) + 1;
+      return selectorFor(parent) + " > :nth-child(" + index + ")";
+    },
+  };
 
   const fields = Array.from(
     body.querySelectorAll("input, select, textarea, button, [role=button], [contenteditable=true]"),

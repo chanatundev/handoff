@@ -1,0 +1,83 @@
+import { addAbortListener } from "node:events";
+import type { createToolRegistry } from "./tools/index.js";
+import type { DispatchResult, RunStatus, TraceEvent } from "./types.js";
+
+export type Registry = ReturnType<typeof createToolRegistry>;
+type Outcome = Exclude<RunStatus, "running">;
+export const exitCodes: Record<Outcome, number> = {
+  handoff_ready: 0,
+  failed: 1,
+  halted_anomaly: 2,
+  killed: 3,
+};
+
+function allowed<T>(result: DispatchResult<T>): T {
+  if ("value" in result) return result.value;
+  throw new Error(result.decision.reason);
+}
+
+export async function runSource({
+  registry, runId, sourceId, signal, log = console.log,
+}: {
+  registry: Registry;
+  runId: string;
+  sourceId: string;
+  signal: AbortSignal;
+  log?: (message: string) => void;
+}): Promise<Outcome> {
+  const context = { runId, source: "runner" } as const;
+  const recordStatus = (status: RunStatus, error: string | null = null): Promise<void> =>
+    registry.trace.write({
+      ...context, type: "RUN_STATUS", status, timestamp: new Date().toISOString(),
+      step: null, tool: null, input: null, observation: null, decision: null,
+      policy_result: null, cost_usd: 0, screenshot_path: null, error,
+    });
+
+  let killing: Promise<void> | undefined;
+  const abort = addAbortListener(signal, () => {
+    killing = registry.kill(runId);
+    void killing.catch(() => {});
+  });
+
+  try {
+    signal.throwIfAborted();
+    await recordStatus("running");
+    signal.throwIfAborted();
+    log(`Run ${runId} · ${sourceId}`);
+    log("  Finding opportunity");
+    allowed(await registry.invoke("find_opportunities", { source: sourceId }, context));
+
+    log("  Checking eligibility");
+    const opportunity = allowed(await registry.invoke("check_eligibility", {}, context));
+    if (!opportunity.anomalies.length) {
+      log("  Filling application");
+      allowed(await registry.invoke("fill_form", {}, context));
+    }
+
+    log("  Preparing handoff");
+    const handoff = allowed(await registry.invoke("prepare_handoff", {}, context));
+    log(`  ${handoff.status}`);
+    if (handoff.markdown) log(handoff.markdown);
+    return handoff.status;
+  } catch (error) {
+    await killing;
+    const events = await registry.trace.readRun(runId);
+    const last = events.filter((event): event is Extract<TraceEvent, { type: "RUN_STATUS" }> =>
+      event.type === "RUN_STATUS").at(-1);
+    if (last?.status === "killed") {
+      log("  killed");
+      return "killed";
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    if (last?.status === "running") await recordStatus("failed", message);
+    log(`  failed · ${message}`);
+    return signal.aborted ? "killed" : "failed";
+  } finally {
+    abort[Symbol.dispose]();
+    try {
+      await killing;
+    } finally {
+      await registry.close(runId);
+    }
+  }
+}
