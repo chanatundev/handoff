@@ -119,6 +119,7 @@ const traceFields = {
   // Per-event LLM spend and usage, summed by replay clients.
   cost_usd: usd,
   usage: TokenUsage.optional(),
+  cost_source: z.enum(["estimate", "cli_reported"]).optional(),
   screenshot_path: text.nullable(),
   error: z.string().nullable(),
 };
@@ -240,6 +241,7 @@ export interface LlmResult<T> {
   json: T;
   usage: TokenUsage;
   cost_usd: number;
+  cost_source?: "estimate" | "cli_reported";
 }
 
 export interface FieldMapping {

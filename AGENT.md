@@ -46,6 +46,12 @@ For each configured source in `fixtures/sources.json`:
 3. For a checked, eligible opportunity with no anomalies, `fill_form` loops across form pages: snapshots fields, calls `LlmClient.mapFields`, validates selectors/values in code, fills/uploads via `gate.dispatch`, screenshots each page, and advances only through approved `Next` / `Continue` routes and form schemas until only `DENIED` controls remain.
 4. `prepare_handoff` builds the `HandoffCard` (JSON + Markdown) with filled fields, blocked actions, human checklist, final screenshot, and total USD cost, and records `RUN_STATUS` (`handoff_ready` or `halted_anomaly`).
 
+## Model Adapter
+
+[`src/llm/client.ts`](src/llm/client.ts) selects one backend per run behind `LlmClient`. `--smoke` uses fixtures. `--llm` overrides `HANDOFF_LLM_BACKEND`. Automatic selection checks Codex CLI, Claude Code, and the Anthropic API key in that order. Models default to `gpt-6-luna` with low reasoning effort, `claude-haiku-5-5`, and `claude-sonnet-5-5` respectively.
+
+All backends share the untrusted-data prompt builders and Zod validation. Local CLI output contributes token counts and CLI-reported or estimated costs to the run trace, including reported usage from rejected structured responses. The runner and Policy Gate retain browser control. [CLI isolation settings](SAFETY.md#local-model-clis)
+
 ## Tool Contracts
 
 All 6 tools are registered in [`src/tools/index.ts`](src/tools/index.ts). Over MCP ([`src/mcp/server.ts`](src/mcp/server.ts)), each tool also accepts an optional `run_id?: string` parameter (defaulting to one ID per MCP session).

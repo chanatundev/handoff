@@ -110,8 +110,8 @@ export async function fillApplication({
       const mapCall = makeCall("mapFields", { url });
       const mapped = await dispatch(mapCall, (active) => llm.mapFields(currentPage, profile, active));
       if (!("value" in mapped)) return result;
-      const { json: mappings, cost_usd, usage } = mapped.value;
-      await record({ step: mapCall.step, tool: mapCall.tool, cost_usd, usage });
+      const { json: mappings, cost_usd, usage, cost_source } = mapped.value;
+      await record({ step: mapCall.step, tool: mapCall.tool, cost_usd, usage, cost_source });
 
       const fieldsBySelector = new Map(fields.map((field) => [field.selector, field]));
       const filledSelectors = new Set<string>();

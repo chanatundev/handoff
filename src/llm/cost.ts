@@ -59,8 +59,8 @@ export class CostTracker {
     return estimated;
   }
 
-  record(model: string, usage: TokenUsage): number {
-    const costUsd = calculateCostUsd(model, usage);
+  record(model: string, usage: TokenUsage, reportedUsd?: number): number {
+    const costUsd = reportedUsd ?? calculateCostUsd(model, usage);
     this._spentUsd += costUsd;
     this._totalInputTokens += usage.input_tokens;
     this._totalOutputTokens += usage.output_tokens;

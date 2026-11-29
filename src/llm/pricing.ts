@@ -8,11 +8,13 @@ export interface ModelPricing {
 }
 
 /**
- * Per-model Anthropic pricing table (USD per 1M tokens).
+ * Per-model API pricing table (USD per 1M tokens).
  * IMPORTANT: These values are estimates for budget enforcement and MUST be verified
- * against official Anthropic pricing before production or hackathon cost reporting.
+ * against official provider pricing before production or hackathon cost reporting.
  */
 export const MODEL_PRICES_USD_PER_MILLION: Record<string, ModelPricing> = {
+  "gpt-6-luna": { inputPerMillionUsd: 0.10, outputPerMillionUsd: 0.50 },
+  "claude-haiku-5-5": { inputPerMillionUsd: 0.10, outputPerMillionUsd: 0.50 },
   "claude-sonnet-5-5": { inputPerMillionUsd: 2.0, outputPerMillionUsd: 10.0 },
   "claude-sonnet-4-5": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },
   "claude-sonnet-4-20250514": { inputPerMillionUsd: 3.0, outputPerMillionUsd: 15.0 },

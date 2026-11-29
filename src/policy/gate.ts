@@ -1,3 +1,4 @@
+import { LlmError } from "../llm/errors.js";
 import { addAbortListener } from "node:events";
 import { ToolCall } from "../types.js";
 import type { Gate, GateContext, PolicyDecision, TraceEvent, TraceWriter } from "../types.js";
@@ -201,6 +202,7 @@ export function createGate(
         const value = await invoke(handler, signal);
         return { decision: { ...decision, result: decision.result }, value };
       } catch (error) {
+        if (error instanceof LlmError && error.usageDetails) Object.assign(event, error.usageDetails);
         event.error = error instanceof Error ? error.message : String(error);
         throw error;
       } finally {

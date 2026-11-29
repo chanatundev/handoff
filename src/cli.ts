@@ -19,6 +19,7 @@ function intervalMs(minutes: string): number {
 interface RunOptions {
   source?: string;
   smoke?: boolean;
+  llm?: string;
   headed?: boolean;
   dashboard: boolean;
   interval?: number;
@@ -26,6 +27,7 @@ interface RunOptions {
 
 cli.command("run")
   .option("--smoke", "Use offline LLM fixtures")
+  .option("--llm <backend>", "Select codex-cli, claude-cli, or anthropic")
   .option("--source <id>", "Run against one source")
   .option("--headed", "Show the Chromium window")
   .option("--no-dashboard", "Skip the dashboard")
@@ -46,6 +48,8 @@ cli.command("run")
       .map(({ id, url }) => ({ id, url: Object.hasOwn(overrides, id) ? overrides[id] : url }));
     if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
 
+    const { selectLlmBackend } = await import("./llm/client.js");
+    const llmBackend = options.smoke ? undefined : selectLlmBackend(options.llm);
     mkdirSync("traces", { recursive: true });
     writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
     const stop = new AbortController();
@@ -55,7 +59,7 @@ cli.command("run")
     process.on("SIGTERM", onSignal);
     let dashboard: Awaited<ReturnType<typeof import("./dashboard/server.js").startDashboard>> | undefined;
     try {
-      const registry = createToolRegistry({ profile, sources, smoke: options.smoke });
+      const registry = createToolRegistry({ profile, sources, llmBackend, smoke: options.smoke });
       const { startDashboard } = await import("./dashboard/server.js");
       const token = randomUUID();
       dashboard = await startDashboard({
@@ -162,7 +166,10 @@ cli.command("replay <runId>").action(async (runId: string) => {
   const inputTokens = events.reduce((total, event) => total + (event.usage?.input_tokens ?? 0), 0);
   const outputTokens = events.reduce((total, event) => total + (event.usage?.output_tokens ?? 0), 0);
   const cost = events.reduce((total, event) => total + event.cost_usd, 0);
-  console.log(`Logged LLM usage: ${inputTokens} input tokens, ${outputTokens} output tokens · $${cost.toFixed(6)}`);
+  const estimated = events.some(event => event.cost_source === "estimate");
+  const cliReported = events.some(event => event.cost_source === "cli_reported");
+  const costLabel = estimated ? " (includes estimates)" : cliReported ? " (CLI-reported)" : "";
+  console.log(`Logged LLM usage: ${inputTokens} input tokens, ${outputTokens} output tokens · $${cost.toFixed(6)}${costLabel}`);
   const status = events.filter((event) => event.type === "RUN_STATUS").at(-1);
   if (status?.type === "RUN_STATUS" && status.card) console.log(renderHandoffCard(status.card));
 });

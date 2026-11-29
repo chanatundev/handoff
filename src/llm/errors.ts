@@ -1,3 +1,5 @@
+import type { LlmResult } from "../types.js";
+
 export type LlmErrorCode =
   | "MISSING_API_KEY"
   | "SPEND_CAP_EXCEEDED"
@@ -21,6 +23,7 @@ export class LlmError extends Error {
   readonly code: LlmErrorCode;
   readonly status?: number;
   readonly retryable: boolean;
+  usageDetails?: Omit<LlmResult<never>, "json">;
 
   constructor(message: string, options: LlmErrorOptions) {
     super(message, options.cause !== undefined ? { cause: options.cause } : undefined);

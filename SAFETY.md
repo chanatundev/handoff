@@ -47,11 +47,20 @@ Both [`src/runner.ts`](src/runner.ts) (`source: "runner"`) and [`src/mcp/server.
   - Proposed `form_url` values must match the observed page or one of its links and stay on the same host. The worker then checks the trusted request routes.
   - In [`src/tools/fill.ts`](src/tools/fill.ts), every LLM-suggested `{ selector, value }` is verified against the current DOM snapshot, `trustedValues` from `profile`, `select` option values, `abstract` ≤ 150 words, and `fixtures/sample-resume.pdf` for file uploads.
 
+### Local Model CLIs
+
+Each invocation starts in a fresh private temporary directory outside the repository. Codex gets a generated JSON schema file in that directory. The CLI receives wrapped page data through stdin and returns a JSON proposal. Handoff validates that proposal with Zod and the Policy Gate still decides every browser action.
+
+- **Codex CLI 0.171.0** runs `codex exec --sandbox read-only --ignore-user-config --ignore-rules --skip-git-repo-check --ephemeral --json --output-schema <file> -`. It sets `approval_policy="never"`, `web_search="disabled"`, `project_doc_max_bytes=0`, and `mcp_servers={}` through `--config`. It passes `--disable` for `shell_tool`, `shell_snapshot`, `code_mode_host`, `apps`, `plugins`, `hooks`, `browser_use`, `in_app_browser`, `computer_use`, `image_generation`, `view_image`, `multi_agent`, `multi_agent_v2`, `goals`, and `skill_mcp_dependency_install`. These controls block the command and code-mode execution paths and disallow sandbox writes and escalation. This Codex release may still advertise built-in tool definitions. [Codex configuration reference](https://developers.openai.com/codex/config-reference)
+- **Claude Code 2.1.332** runs `claude -p --safe-mode --restricted --tools "" --strict-mcp-config --mcp-config '{"mcpServers":{}}' --no-session-persistence --permission-mode manual --permission-prompts none --output-format json --json-schema <schema> --system-prompt <instructions> --max-budget-usd <remaining>`. Manual is the installed CLI's default permission mode. Safe and restricted modes remove user customizations, strict MCP replaces server configuration with an empty map, and the empty tool list removes built-in tools. Admin-managed CLI policy remains part of the trusted host.
+- The child inherits an explicit allowlist of executable search, locale, home and sign-in discovery settings. API keys, application secrets and other environment variables are excluded. The CLI can contact its model provider using its stored sign-in. No browser or Handoff MCP tools are passed to the CLI.
+- Abort and the 90-second per-attempt timeout send `SIGKILL` to the POSIX child process group. Malformed or schema-invalid structured responses get one retry if the budget allows. CLI output receives no execution authority.
+
 ## 4. Budgets
 
 Configured in [`src/config.ts`](src/config.ts) and enforced per run:
 - **Step cap**: `25` steps (`rule: "step_cap"` in `gate.ts`).
-- **Spend budget**: `$0.50` USD per source. The gate checks accumulated usage. The model adapter reserves estimated request cost before every paid attempt and keeps that reservation if the provider returns no usage. [Cost tracker](src/llm/cost.ts)
+- **Spend budget**: `$0.50` USD per source. The gate checks accumulated usage. The model adapter reserves estimated request cost before every paid attempt and keeps that reservation if the provider returns no usage. CLI-reported costs are used when available. Otherwise the trace labels the API-equivalent cost as an estimate. [Cost tracker](src/llm/cost.ts)
 
 ## 5. Kill Switch Mechanism
 

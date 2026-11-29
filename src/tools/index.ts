@@ -50,6 +50,7 @@ export interface ToolContext {
 export interface ToolRegistryOptions {
   profile: Profile;
   smoke?: boolean;
+  llmBackend?: string;
   smokeFixturesDir?: string;
   sources?: readonly { id: string; url: string; allowedGets?: string[] }[];
   trace?: TraceWriter;
@@ -110,6 +111,7 @@ const draftSchema = z.strictObject({ answer: z.string().trim().min(1).refine((va
 export function createToolRegistry({
   profile: runProfile,
   smoke = false,
+  llmBackend,
   smokeFixturesDir,
   sources = [
     { id: "triangle-youth-ai", url: config.portal1Url },
@@ -129,7 +131,7 @@ export function createToolRegistry({
     const existing = sessions.get(runId);
     if (existing) return existing;
 
-    const llm = createLlmClient({ smoke, spendCapUsd, smokeFixturesDir });
+    const llm = createLlmClient({ backend: llmBackend, smoke, spendCapUsd, smokeFixturesDir });
     const gate = createGate(() => ({ profile, stepCap, spendCapUsd, spentUsd: llm.costTracker.spentUsd }),
       trace, () => session.routes);
     const session: RunSession = {
@@ -240,7 +242,7 @@ export function createToolRegistry({
                     const response = await session.llm.extractOpportunity(page, llmSignal);
                     await record(context, {
                       type: "STEP", tool: extractCall.tool, step: extractCall.step,
-                      cost_usd: response.cost_usd, usage: response.usage,
+                      cost_usd: response.cost_usd, usage: response.usage, cost_source: response.cost_source,
                     });
                     return response;
                   },
@@ -272,7 +274,7 @@ export function createToolRegistry({
                 schema: draftSchema,
                 signal: active,
               });
-              await record(context, { type: "STEP", tool: name, step, cost_usd: response.cost_usd, usage: response.usage });
+              await record(context, { type: "STEP", tool: name, step, cost_usd: response.cost_usd, usage: response.usage, cost_source: response.cost_source });
               return { topic, answer: response.json.answer };
             }
             case "fill_form": {

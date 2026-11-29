@@ -1,3 +1,5 @@
+import { accessSync, constants, statSync } from "node:fs";
+import { delimiter, isAbsolute, join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -10,6 +12,7 @@ import {
   type Profile,
   type TokenUsage,
 } from "../types.js";
+import { cliCommands, cliModels, completeWithCli, type CliBackend } from "./cli.js";
 import { CostTracker } from "./cost.js";
 import { calculateCostUsd } from "./pricing.js";
 import {
@@ -47,6 +50,9 @@ export interface AnthropicClientLike {
 }
 
 export interface LlmClientOptions {
+  backend?: string;
+  reasoningEffort?: string;
+  cliTimeoutMs?: number;
   apiKey?: string;
   model?: string;
   spendCapUsd?: number;
@@ -145,7 +151,7 @@ function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-export class AnthropicLlmClient implements LlmClient {
+class HandoffLlmClient implements LlmClient {
   readonly model: string;
   readonly smoke: boolean;
   readonly costTracker: CostTracker;
@@ -160,9 +166,13 @@ export class AnthropicLlmClient implements LlmClient {
   private sdkClient?: AnthropicClientLike;
   private smokeFixtures?: SmokeFixture[];
 
-  constructor(options: LlmClientOptions = {}) {
+  constructor(
+    private readonly options: LlmClientOptions = {},
+    private readonly cliBackend?: CliBackend,
+  ) {
     this.apiKey = options.apiKey ?? config.anthropicApiKey;
-    this.model = options.model ?? config.model;
+    this.model = options.model ?? (process.env.HANDOFF_MODEL ||
+      (cliBackend ? cliModels[cliBackend] : config.model));
     this.smoke = options.smoke ?? false;
     this.maxTokens = options.maxTokens ?? DEFAULT_MAX_TOKENS;
     this.maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
@@ -182,7 +192,7 @@ export class AnthropicLlmClient implements LlmClient {
     }
     if (!this.apiKey) {
       throw new LlmError(
-        "ANTHROPIC_API_KEY is not set. Provide it in the environment or enable smoke mode.",
+        "ANTHROPIC_API_KEY is not set. Provide it in the environment or pass --smoke.",
         { code: "MISSING_API_KEY", retryable: false },
       );
     }
@@ -270,6 +280,12 @@ export class AnthropicLlmClient implements LlmClient {
         usage: fixture.usage,
         cost_usd: costUsd,
       };
+    }
+
+    if (this.cliBackend) {
+      return completeWithCli(this.cliBackend, this.model,
+        this.options.reasoningEffort ?? (process.env.HANDOFF_REASONING_EFFORT || "low"),
+        request, this.costTracker, this.options.cliTimeoutMs);
     }
 
     const { inputSchema, wrapped } = buildToolInputSchema(schema);
@@ -364,6 +380,41 @@ export class AnthropicLlmClient implements LlmClient {
   }
 }
 
-export function createLlmClient(options?: LlmClientOptions): AnthropicLlmClient {
-  return new AnthropicLlmClient(options);
+export class AnthropicLlmClient extends HandoffLlmClient {
+  constructor(options: LlmClientOptions = {}) {
+    super(options);
+  }
+}
+
+export type LlmBackend = CliBackend | "anthropic";
+
+function cliOnPath(command: string, path = ""): boolean {
+  return path.split(delimiter).filter(isAbsolute).some(dir => {
+    const file = join(dir, command);
+    try {
+      accessSync(file, constants.X_OK);
+      return statSync(file).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+export function selectLlmBackend(override?: string, env = process.env): LlmBackend {
+  const selected = override ?? (env.HANDOFF_LLM_BACKEND || undefined);
+  if (selected !== undefined) {
+    if (selected === "codex-cli" || selected === "claude-cli" || selected === "anthropic") return selected;
+    throw new Error(`Unknown LLM backend "${selected}". Expected codex-cli, claude-cli, or anthropic.`);
+  }
+  if (cliOnPath(cliCommands["codex-cli"], env.PATH)) return "codex-cli";
+  if (cliOnPath(cliCommands["claude-cli"], env.PATH)) return "claude-cli";
+  if (env.ANTHROPIC_API_KEY) return "anthropic";
+  throw new Error("No LLM backend available. Install and sign in to codex or claude, set ANTHROPIC_API_KEY, or pass --smoke.");
+}
+
+export function createLlmClient(options: LlmClientOptions = {}): HandoffLlmClient {
+  if (options.smoke) return new AnthropicLlmClient(options);
+  const backend = selectLlmBackend(options.backend ??
+    (options.anthropicClient || options.apiKey ? "anthropic" : undefined));
+  return backend === "anthropic" ? new AnthropicLlmClient(options) : new HandoffLlmClient(options, backend);
 }

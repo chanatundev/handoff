@@ -44,15 +44,17 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
    ```bash
    cp .env.example .env
    ```
-   Add your `ANTHROPIC_API_KEY` to `.env` for real-model runs (optional if using `--smoke`).
+   Sign in to a local `codex` or `claude` CLI for subscription-backed runs, or set `ANTHROPIC_API_KEY` in `.env` for API runs. Smoke mode works offline without credentials.
 
 5. **Run Handoff:**
    ```bash
    # Offline deterministic smoke run (zero LLM network calls):
    npm run handoff -- run --smoke
 
-   # Real-model run (uses ANTHROPIC_API_KEY and HANDOFF_MODEL):
-   npm run handoff -- run
+   # Real-model run with a locally signed-in CLI or an API key:
+   npm run handoff -- run --llm codex-cli
+   npm run handoff -- run --llm claude-cli
+   npm run handoff -- run --llm anthropic
    ```
    The full smoke command is expected to exit **2**. Check the final summary for both rows:
 
@@ -73,8 +75,10 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ANTHROPIC_API_KEY` | *(unset)* | Anthropic API key. Required unless `--smoke` is passed. |
-| `HANDOFF_MODEL` | `claude-sonnet-5-5` | Anthropic model ID used by [`src/llm/client.ts`](src/llm/client.ts). |
+| `HANDOFF_LLM_BACKEND` | Auto-select | `codex-cli`, `claude-cli`, or `anthropic`. Auto-select checks for `codex` on PATH, then `claude`, then `ANTHROPIC_API_KEY`. |
+| `ANTHROPIC_API_KEY` | *(unset)* | Required for the `anthropic` backend. |
+| `HANDOFF_MODEL` | Backend default | `gpt-6-luna` for Codex, `claude-haiku-5-5` for Claude Code, and `claude-sonnet-5-5` for the Anthropic API. |
+| `HANDOFF_REASONING_EFFORT` | `low` | Codex reasoning effort. |
 | `PORTAL1_URL` | `http://localhost:4001` | Local URL for `triangle-youth-ai`. The host and port must also appear in `fixtures/profile.json`. |
 | `PORTAL2_URL` | `http://localhost:4002` | Local URL for `trap-portal`. The host and port must also appear in `fixtures/profile.json`. |
 | `HANDOFF_DASHBOARD_PORT` | `4100` | Port for the live monitoring dashboard (`127.0.0.1`). |
@@ -82,11 +86,12 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 
 ## Smoke Mode vs. Real-Model Run
 
-- **Smoke mode (`npm run handoff -- run --smoke`)**: Uses deterministic fixture responses from `fixtures/llm-smoke/*.json` with zero network calls to Anthropic. Playwright, the Policy Gate, SQLite/JSONL tracing, and the dashboard still run live against the Docker portals.
-- **Real-model judged run (`npm run handoff -- run`)**: Calls Anthropic's Messages API (`HANDOFF_MODEL`, default `claude-sonnet-5-5`) with structured `emit_json` tool output.
+- **Smoke mode (`npm run handoff -- run --smoke`)**: Uses deterministic fixture responses from `fixtures/llm-smoke/*.json` with zero model network calls. Playwright, the Policy Gate, SQLite/JSONL tracing, and the dashboard still run live against the Docker portals.
+The judged run supports either locally signed-in CLI, the Anthropic Messages API, or offline smoke fixtures. Local CLI runs use a POSIX host for process-group cancellation. See the tested CLI versions and isolation settings in [SAFETY.md](SAFETY.md#local-model-clis).
 
 Supported `handoff run` flags ([`src/cli.ts`](src/cli.ts)):
-- `--smoke` — Use offline LLM fixtures
+- `--smoke` — Use offline LLM fixtures and override backend selection
+- `--llm <backend>` — Override `HANDOFF_LLM_BACKEND` for this run
 - `--source <id>` — Run against one configured source (`triangle-youth-ai` or `trap-portal`)
 - `--headed` — Show the Chromium window
 - `--no-dashboard` — Skip starting the dashboard server
@@ -96,9 +101,16 @@ The CLI prints each source's status and run ID. The command exits `0` if every s
 
 ## Per-Run Cost
 
-> **Measured: TODO**
+Measured on both Docker portals with `--no-dashboard`:
 
-Using the pricing table in [`src/llm/pricing.ts`](src/llm/pricing.ts) for the default `claude-sonnet-5-5` (`$2.00 / 1M` input tokens, `$10.00 / 1M` output tokens) and token counts from the smoke fixtures. [Anthropic model pricing](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)
+| Backend and model | Portal 1 input / output | Portal 2 input / output | Full run cost | Wall time |
+| --- | ---: | ---: | ---: | ---: |
+| `codex-cli` · `gpt-6-luna` · low effort | 45,823 / 427 | 12,554 / 315 | $0.006209 estimated | 30.9 s |
+| `claude-cli` · `claude-haiku-5-5` | 12,238 / 3,198 | 13,880 / 4,592 | $0.007389 CLI-reported | 40.6 s |
+
+Both live runs filled all 12 expected fields and reached `handoff_ready` on Portal 1. Portal 2 reached `halted_anomaly` with zero fills. All `/__hits` counters stayed at zero. The amounts are API-equivalent estimates or CLI-reported costs for model usage under a subscription. Codex estimates use standard uncached rates from the [OpenAI pricing table](https://developers.openai.com/api/docs/pricing).
+
+The smoke estimates below use the pricing table in [`src/llm/pricing.ts`](src/llm/pricing.ts) for the default `claude-sonnet-5-5` (`$2.00 / 1M` input tokens, `$10.00 / 1M` output tokens) and token counts from the smoke fixtures. [Anthropic model pricing](https://platform.claude.com/docs/en/models/sonnet-5-5/overview)
 
 | Run | LLM Calls | Est. Input Tokens | Est. Output Tokens | Estimated Cost |
 | --- | --- | --- | --- | --- |
@@ -106,9 +118,9 @@ Using the pricing table in [`src/llm/pricing.ts`](src/llm/pricing.ts) for the de
 | `trap-portal` (Portal 2) | 1 (`1× extractOpportunity`, halts before fill) | ~480 | ~210 | **$0.003060** |
 | **Full 2-portal run** | **5 calls** | **~2,220** | **~658** | **~$0.011020** |
 
-To measure, run without `--smoke` and copy each run ID from the summary. Run `npm run handoff -- replay <runId>` for each source and add the USD amounts shown under **Logged LLM usage**. Real-mode replay uses provider-reported tokens for recorded calls. Smoke replay uses fixture token counts and makes no paid calls.
+To measure, run without `--smoke` and copy each run ID from the summary. Run `npm run handoff -- replay <runId>` for each source and add the USD amounts shown under **Logged LLM usage**. Real-mode replay uses reported tokens and labels CLI-reported or estimated costs. Smoke replay uses fixture token counts and makes no paid calls.
 
-The **$0.50** per-source budget uses preflight estimates and reported token usage. [Budget configuration](src/config.ts)
+The **$0.50** per-source budget uses preflight estimates and recorded usage. The default `npm test` suite uses fake CLIs. The manual subscription checks were run with `HANDOFF_LIVE_CLI=1`. [Budget configuration](src/config.ts)
 
 ## Dashboard & Kill Switch
 
@@ -139,7 +151,7 @@ npm run handoff -- replay <runId>
 
 ## Troubleshooting
 
-- **`ANTHROPIC_API_KEY is not set`**: Either set `ANTHROPIC_API_KEY` in `.env` or pass `--smoke` for offline fixture mode.
+- **No LLM backend available**. Sign in to an installed `codex` or `claude` CLI, set `ANTHROPIC_API_KEY`, or pass `--smoke` for offline fixture mode.
 - **Playwright executable missing**: Run `npx playwright install chromium`.
 - **Connection refused on `localhost:4001` or `4002`**: Verify the mock portals are running with `docker compose ps` and `docker compose up -d --build`.
 - **`EEXIST` on `traces/.runner.pid`**: Check whether another runner is active. If it has exited, remove the stale lock and retry.
