@@ -154,8 +154,8 @@ export function humanRow() {
       el('span', {}, el('b', { textContent: 'You' }), '. Fixed in code; no setting hands these to Handoff.')));
 }
 
-/** Whether runs may submit and send email on their own (v4 `autoSubmit`, default on). */
-export const autoSubmitOn = () => config.settings?.autoSubmit !== false;
+/** Whether runs may submit and send email without asking (`autoSubmit`, default off since v5). */
+export const autoSubmitOn = () => config.settings?.autoSubmit === true;
 
 /* ---------- sources ---------- */
 
@@ -172,11 +172,14 @@ export const enabledSources = () => (config.sources ?? []).filter((s) => s.enabl
 
 export const keywordsText = (source) => (source.keywords?.length ? source.keywords.join(', ') : 'all postings');
 
+/** The server accepts at most this many chosen postings per source in one run. */
+export const MAX_POSTINGS = 3;
+
 const postingsCache = new Map(); // source id -> Promise<postings[]>
-export function loadPostings(id, force = false) {
+export function loadPostings(id, force = false, timeout = 20000) {
   if (force) postingsCache.delete(id);
   if (!postingsCache.has(id)) {
-    const request = api(`/api/sources/${encodeURIComponent(id)}/postings`, { timeout: 20000 })
+    const request = api(`/api/sources/${encodeURIComponent(id)}/postings`, { timeout })
       .then((r) => (Array.isArray(r?.postings) ? r.postings : []));
     request.catch(() => postingsCache.delete(id));
     postingsCache.set(id, request);

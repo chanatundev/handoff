@@ -570,7 +570,7 @@ function limitsPanel(sync) {
     node.dataset.tone = tone;
     return node;
   };
-  const submitState = !known ? 'Held for you' : on ? 'Allowed (autonomous submit on)' : 'Held for you (autonomous submit off)';
+  const submitState = !known ? 'Held for you' : on ? 'Allowed (submit without asking is on)' : 'Waits for your approval';
   const held = el('div', { className: 'fld wide' },
     el('span', { className: 'fld-label', textContent: 'What Handoff does on its own' }),
     el('ul', { className: 'held-table' },
