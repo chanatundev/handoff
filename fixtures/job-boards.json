@@ -1,0 +1,1486 @@
+{
+  "generatedAt": "2026-11-30T06:30:35.427666+00:00",
+  "note": "Verified public job boards (Greenhouse/Lever/Ashby). Counts are a snapshot.",
+  "boards": [
+    {
+      "id": "waymo",
+      "name": "Waymo",
+      "kind": "greenhouse",
+      "target": "waymo",
+      "url": "https://job-boards.greenhouse.io/waymo",
+      "postings": 351,
+      "earlyCareer": 52,
+      "sector": "tech"
+    },
+    {
+      "id": "astranis",
+      "name": "Astranis",
+      "kind": "greenhouse",
+      "target": "astranis",
+      "url": "https://job-boards.greenhouse.io/astranis",
+      "postings": 163,
+      "earlyCareer": 39,
+      "sector": "tech"
+    },
+    {
+      "id": "stripe",
+      "name": "Stripe",
+      "kind": "greenhouse",
+      "target": "stripe",
+      "url": "https://job-boards.greenhouse.io/stripe",
+      "postings": 769,
+      "earlyCareer": 39,
+      "sector": "tech"
+    },
+    {
+      "id": "coinbase",
+      "name": "Coinbase",
+      "kind": "greenhouse",
+      "target": "coinbase",
+      "url": "https://job-boards.greenhouse.io/coinbase",
+      "postings": 257,
+      "earlyCareer": 33,
+      "sector": "tech"
+    },
+    {
+      "id": "databricks",
+      "name": "Databricks",
+      "kind": "greenhouse",
+      "target": "databricks",
+      "url": "https://job-boards.greenhouse.io/databricks",
+      "postings": 888,
+      "earlyCareer": 29,
+      "sector": "tech"
+    },
+    {
+      "id": "skydio",
+      "name": "Skydio",
+      "kind": "ashby",
+      "target": "skydio",
+      "url": "https://jobs.ashbyhq.com/skydio",
+      "postings": 186,
+      "earlyCareer": 27,
+      "sector": "tech"
+    },
+    {
+      "id": "nintendo",
+      "name": "Nintendo",
+      "kind": "greenhouse",
+      "target": "nintendo",
+      "url": "https://job-boards.greenhouse.io/nintendo",
+      "postings": 75,
+      "earlyCareer": 21,
+      "sector": "tech"
+    },
+    {
+      "id": "pinterest",
+      "name": "Pinterest",
+      "kind": "greenhouse",
+      "target": "pinterest",
+      "url": "https://job-boards.greenhouse.io/pinterest",
+      "postings": 164,
+      "earlyCareer": 21,
+      "sector": "tech"
+    },
+    {
+      "id": "lyft",
+      "name": "Lyft",
+      "kind": "greenhouse",
+      "target": "lyft",
+      "url": "https://job-boards.greenhouse.io/lyft",
+      "postings": 143,
+      "earlyCareer": 20,
+      "sector": "tech"
+    },
+    {
+      "id": "affirm",
+      "name": "Affirm",
+      "kind": "greenhouse",
+      "target": "affirm",
+      "url": "https://job-boards.greenhouse.io/affirm",
+      "postings": 218,
+      "earlyCareer": 16,
+      "sector": "tech"
+    },
+    {
+      "id": "riotgames",
+      "name": "Riotgames",
+      "kind": "greenhouse",
+      "target": "riotgames",
+      "url": "https://job-boards.greenhouse.io/riotgames",
+      "postings": 197,
+      "earlyCareer": 14,
+      "sector": "tech"
+    },
+    {
+      "id": "epicgames",
+      "name": "Epicgames",
+      "kind": "greenhouse",
+      "target": "epicgames",
+      "url": "https://job-boards.greenhouse.io/epicgames",
+      "postings": 138,
+      "earlyCareer": 13,
+      "sector": "tech"
+    },
+    {
+      "id": "rubrik",
+      "name": "Rubrik",
+      "kind": "greenhouse",
+      "target": "rubrik",
+      "url": "https://job-boards.greenhouse.io/rubrik",
+      "postings": 237,
+      "earlyCareer": 13,
+      "sector": "tech"
+    },
+    {
+      "id": "toast",
+      "name": "Toast",
+      "kind": "greenhouse",
+      "target": "toast",
+      "url": "https://job-boards.greenhouse.io/toast",
+      "postings": 295,
+      "earlyCareer": 13,
+      "sector": "tech"
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "kind": "greenhouse",
+      "target": "figma",
+      "url": "https://job-boards.greenhouse.io/figma",
+      "postings": 138,
+      "earlyCareer": 11,
+      "sector": "tech"
+    },
+    {
+      "id": "datadog",
+      "name": "Datadog",
+      "kind": "greenhouse",
+      "target": "datadog",
+      "url": "https://job-boards.greenhouse.io/datadog",
+      "postings": 391,
+      "earlyCareer": 10,
+      "sector": "tech"
+    },
+    {
+      "id": "airbnb",
+      "name": "Airbnb",
+      "kind": "greenhouse",
+      "target": "airbnb",
+      "url": "https://job-boards.greenhouse.io/airbnb",
+      "postings": 199,
+      "earlyCareer": 9,
+      "sector": "tech"
+    },
+    {
+      "id": "axon",
+      "name": "Axon",
+      "kind": "greenhouse",
+      "target": "axon",
+      "url": "https://job-boards.greenhouse.io/axon",
+      "postings": 458,
+      "earlyCareer": 9,
+      "sector": "tech"
+    },
+    {
+      "id": "cloudflare",
+      "name": "Cloudflare",
+      "kind": "greenhouse",
+      "target": "cloudflare",
+      "url": "https://job-boards.greenhouse.io/cloudflare",
+      "postings": 534,
+      "earlyCareer": 9,
+      "sector": "tech"
+    },
+    {
+      "id": "relativity",
+      "name": "Relativity",
+      "kind": "greenhouse",
+      "target": "relativity",
+      "url": "https://job-boards.greenhouse.io/relativity",
+      "postings": 405,
+      "earlyCareer": 9,
+      "sector": "tech"
+    },
+    {
+      "id": "anthropic",
+      "name": "Anthropic",
+      "kind": "greenhouse",
+      "target": "anthropic",
+      "url": "https://job-boards.greenhouse.io/anthropic",
+      "postings": 634,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "notion",
+      "name": "Notion",
+      "kind": "ashby",
+      "target": "notion",
+      "url": "https://jobs.ashbyhq.com/notion",
+      "postings": 173,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "robinhood",
+      "name": "Robinhood",
+      "kind": "greenhouse",
+      "target": "robinhood",
+      "url": "https://job-boards.greenhouse.io/robinhood",
+      "postings": 162,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "roblox",
+      "name": "Roblox",
+      "kind": "greenhouse",
+      "target": "roblox",
+      "url": "https://job-boards.greenhouse.io/roblox",
+      "postings": 257,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "scaleai",
+      "name": "Scaleai",
+      "kind": "greenhouse",
+      "target": "scaleai",
+      "url": "https://job-boards.greenhouse.io/scaleai",
+      "postings": 158,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "snowflake",
+      "name": "Snowflake",
+      "kind": "ashby",
+      "target": "snowflake",
+      "url": "https://jobs.ashbyhq.com/snowflake",
+      "postings": 379,
+      "earlyCareer": 8,
+      "sector": "tech"
+    },
+    {
+      "id": "mercor",
+      "name": "Mercor",
+      "kind": "ashby",
+      "target": "mercor",
+      "url": "https://jobs.ashbyhq.com/mercor",
+      "postings": 107,
+      "earlyCareer": 7,
+      "sector": "tech"
+    },
+    {
+      "id": "mongodb",
+      "name": "Mongodb",
+      "kind": "greenhouse",
+      "target": "mongodb",
+      "url": "https://job-boards.greenhouse.io/mongodb",
+      "postings": 423,
+      "earlyCareer": 7,
+      "sector": "tech"
+    },
+    {
+      "id": "oura",
+      "name": "Oura",
+      "kind": "greenhouse",
+      "target": "oura",
+      "url": "https://job-boards.greenhouse.io/oura",
+      "postings": 99,
+      "earlyCareer": 7,
+      "sector": "tech"
+    },
+    {
+      "id": "ramp-ashby",
+      "name": "Ramp",
+      "kind": "ashby",
+      "target": "ramp",
+      "url": "https://jobs.ashbyhq.com/ramp",
+      "postings": 183,
+      "earlyCareer": 7,
+      "sector": "tech"
+    },
+    {
+      "id": "elastic",
+      "name": "Elastic",
+      "kind": "greenhouse",
+      "target": "elastic",
+      "url": "https://job-boards.greenhouse.io/elastic",
+      "postings": 375,
+      "earlyCareer": 6,
+      "sector": "tech"
+    },
+    {
+      "id": "perplexity",
+      "name": "Perplexity",
+      "kind": "ashby",
+      "target": "perplexity",
+      "url": "https://jobs.ashbyhq.com/perplexity",
+      "postings": 150,
+      "earlyCareer": 6,
+      "sector": "tech"
+    },
+    {
+      "id": "togetherai",
+      "name": "Togetherai",
+      "kind": "greenhouse",
+      "target": "togetherai",
+      "url": "https://job-boards.greenhouse.io/togetherai",
+      "postings": 80,
+      "earlyCareer": 6,
+      "sector": "tech"
+    },
+    {
+      "id": "twitch",
+      "name": "Twitch",
+      "kind": "greenhouse",
+      "target": "twitch",
+      "url": "https://job-boards.greenhouse.io/twitch",
+      "postings": 54,
+      "earlyCareer": 6,
+      "sector": "tech"
+    },
+    {
+      "id": "adyen",
+      "name": "Adyen",
+      "kind": "greenhouse",
+      "target": "adyen",
+      "url": "https://job-boards.greenhouse.io/adyen",
+      "postings": 232,
+      "earlyCareer": 5,
+      "sector": "tech"
+    },
+    {
+      "id": "duolingo",
+      "name": "Duolingo",
+      "kind": "greenhouse",
+      "target": "duolingo",
+      "url": "https://job-boards.greenhouse.io/duolingo",
+      "postings": 54,
+      "earlyCareer": 5,
+      "sector": "tech"
+    },
+    {
+      "id": "clickhouse",
+      "name": "Clickhouse",
+      "kind": "ashby",
+      "target": "clickhouse",
+      "url": "https://jobs.ashbyhq.com/clickhouse",
+      "postings": 210,
+      "earlyCareer": 4,
+      "sector": "tech"
+    },
+    {
+      "id": "nuro",
+      "name": "Nuro",
+      "kind": "greenhouse",
+      "target": "nuro",
+      "url": "https://job-boards.greenhouse.io/nuro",
+      "postings": 107,
+      "earlyCareer": 4,
+      "sector": "tech"
+    },
+    {
+      "id": "wing",
+      "name": "Wing",
+      "kind": "greenhouse",
+      "target": "wing",
+      "url": "https://job-boards.greenhouse.io/wing",
+      "postings": 40,
+      "earlyCareer": 4,
+      "sector": "tech"
+    },
+    {
+      "id": "block",
+      "name": "Block",
+      "kind": "greenhouse",
+      "target": "block",
+      "url": "https://job-boards.greenhouse.io/block",
+      "postings": 183,
+      "earlyCareer": 3,
+      "sector": "tech"
+    },
+    {
+      "id": "flexport",
+      "name": "Flexport",
+      "kind": "greenhouse",
+      "target": "flexport",
+      "url": "https://job-boards.greenhouse.io/flexport",
+      "postings": 207,
+      "earlyCareer": 3,
+      "sector": "tech"
+    },
+    {
+      "id": "gusto",
+      "name": "Gusto",
+      "kind": "greenhouse",
+      "target": "gusto",
+      "url": "https://job-boards.greenhouse.io/gusto",
+      "postings": 86,
+      "earlyCareer": 3,
+      "sector": "tech"
+    },
+    {
+      "id": "helion",
+      "name": "Helion",
+      "kind": "ashby",
+      "target": "helion",
+      "url": "https://jobs.ashbyhq.com/helion",
+      "postings": 64,
+      "earlyCareer": 3,
+      "sector": "tech"
+    },
+    {
+      "id": "twilio",
+      "name": "Twilio",
+      "kind": "greenhouse",
+      "target": "twilio",
+      "url": "https://job-boards.greenhouse.io/twilio",
+      "postings": 113,
+      "earlyCareer": 3,
+      "sector": "tech"
+    },
+    {
+      "id": "baseten",
+      "name": "Baseten",
+      "kind": "ashby",
+      "target": "baseten",
+      "url": "https://jobs.ashbyhq.com/baseten",
+      "postings": 111,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "brex",
+      "name": "Brex",
+      "kind": "greenhouse",
+      "target": "brex",
+      "url": "https://job-boards.greenhouse.io/brex",
+      "postings": 262,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "cohere",
+      "name": "Cohere",
+      "kind": "ashby",
+      "target": "cohere",
+      "url": "https://jobs.ashbyhq.com/cohere",
+      "postings": 122,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "fivetran",
+      "name": "Fivetran",
+      "kind": "greenhouse",
+      "target": "fivetran",
+      "url": "https://job-boards.greenhouse.io/fivetran",
+      "postings": 200,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "gemini",
+      "name": "Gemini",
+      "kind": "greenhouse",
+      "target": "gemini",
+      "url": "https://job-boards.greenhouse.io/gemini",
+      "postings": 22,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "hex",
+      "name": "Hex",
+      "kind": "ashby",
+      "target": "hex",
+      "url": "https://jobs.ashbyhq.com/hex",
+      "postings": 45,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "launchdarkly",
+      "name": "Launchdarkly",
+      "kind": "greenhouse",
+      "target": "launchdarkly",
+      "url": "https://job-boards.greenhouse.io/launchdarkly",
+      "postings": 35,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "openai",
+      "name": "Openai",
+      "kind": "ashby",
+      "target": "openai",
+      "url": "https://jobs.ashbyhq.com/openai",
+      "postings": 875,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "reddit",
+      "name": "Reddit",
+      "kind": "greenhouse",
+      "target": "reddit",
+      "url": "https://job-boards.greenhouse.io/reddit",
+      "postings": 149,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "sentry",
+      "name": "Sentry",
+      "kind": "ashby",
+      "target": "sentry",
+      "url": "https://jobs.ashbyhq.com/sentry",
+      "postings": 40,
+      "earlyCareer": 2,
+      "sector": "tech"
+    },
+    {
+      "id": "benchling",
+      "name": "Benchling",
+      "kind": "ashby",
+      "target": "benchling",
+      "url": "https://jobs.ashbyhq.com/benchling",
+      "postings": 61,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "clickup",
+      "name": "Clickup",
+      "kind": "ashby",
+      "target": "clickup",
+      "url": "https://jobs.ashbyhq.com/clickup",
+      "postings": 50,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "gitlab",
+      "name": "Gitlab",
+      "kind": "greenhouse",
+      "target": "gitlab",
+      "url": "https://job-boards.greenhouse.io/gitlab",
+      "postings": 244,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "instacart",
+      "name": "Instacart",
+      "kind": "greenhouse",
+      "target": "instacart",
+      "url": "https://job-boards.greenhouse.io/instacart",
+      "postings": 97,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "langchain",
+      "name": "Langchain",
+      "kind": "ashby",
+      "target": "langchain",
+      "url": "https://jobs.ashbyhq.com/langchain",
+      "postings": 101,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "modal",
+      "name": "Modal",
+      "kind": "ashby",
+      "target": "modal",
+      "url": "https://jobs.ashbyhq.com/modal",
+      "postings": 53,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "monday.com",
+      "name": "Monday.Com",
+      "kind": "ashby",
+      "target": "monday.com",
+      "url": "https://jobs.ashbyhq.com/monday.com",
+      "postings": 128,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "okta",
+      "name": "Okta",
+      "kind": "greenhouse",
+      "target": "okta",
+      "url": "https://job-boards.greenhouse.io/okta",
+      "postings": 359,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "osmosis",
+      "name": "Osmosis",
+      "kind": "greenhouse",
+      "target": "osmosis",
+      "url": "https://job-boards.greenhouse.io/osmosis",
+      "postings": 8,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "peloton",
+      "name": "Peloton",
+      "kind": "greenhouse",
+      "target": "peloton",
+      "url": "https://job-boards.greenhouse.io/peloton",
+      "postings": 40,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "plaid",
+      "name": "Plaid",
+      "kind": "ashby",
+      "target": "plaid",
+      "url": "https://jobs.ashbyhq.com/plaid",
+      "postings": 144,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "planetscale",
+      "name": "Planetscale",
+      "kind": "greenhouse",
+      "target": "planetscale",
+      "url": "https://job-boards.greenhouse.io/planetscale",
+      "postings": 7,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "span",
+      "name": "Span",
+      "kind": "ashby",
+      "target": "span",
+      "url": "https://jobs.ashbyhq.com/span",
+      "postings": 31,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "squarespace",
+      "name": "Squarespace",
+      "kind": "greenhouse",
+      "target": "squarespace",
+      "url": "https://job-boards.greenhouse.io/squarespace",
+      "postings": 20,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "stockx",
+      "name": "Stockx",
+      "kind": "greenhouse",
+      "target": "stockx",
+      "url": "https://job-boards.greenhouse.io/stockx",
+      "postings": 24,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "vanta",
+      "name": "Vanta",
+      "kind": "ashby",
+      "target": "vanta",
+      "url": "https://jobs.ashbyhq.com/vanta",
+      "postings": 61,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "vercel",
+      "name": "Vercel",
+      "kind": "greenhouse",
+      "target": "vercel",
+      "url": "https://job-boards.greenhouse.io/vercel",
+      "postings": 85,
+      "earlyCareer": 1,
+      "sector": "tech"
+    },
+    {
+      "id": "1password",
+      "name": "1Password",
+      "kind": "ashby",
+      "target": "1password",
+      "url": "https://jobs.ashbyhq.com/1password",
+      "postings": 79,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "airbyte",
+      "name": "Airbyte",
+      "kind": "ashby",
+      "target": "airbyte",
+      "url": "https://jobs.ashbyhq.com/airbyte",
+      "postings": 14,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "airtable",
+      "name": "Airtable",
+      "kind": "greenhouse",
+      "target": "airtable",
+      "url": "https://job-boards.greenhouse.io/airtable",
+      "postings": 7,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "algolia",
+      "name": "Algolia",
+      "kind": "greenhouse",
+      "target": "algolia",
+      "url": "https://job-boards.greenhouse.io/algolia",
+      "postings": 25,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "amplitude",
+      "name": "Amplitude",
+      "kind": "ashby",
+      "target": "amplitude",
+      "url": "https://jobs.ashbyhq.com/amplitude",
+      "postings": 47,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "anyscale",
+      "name": "Anyscale",
+      "kind": "ashby",
+      "target": "anyscale",
+      "url": "https://jobs.ashbyhq.com/anyscale",
+      "postings": 24,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "arcadia",
+      "name": "Arcadia",
+      "kind": "lever",
+      "target": "arcadia",
+      "url": "https://jobs.lever.co/arcadia",
+      "postings": 14,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "archer",
+      "name": "Archer",
+      "kind": "greenhouse",
+      "target": "archer",
+      "url": "https://job-boards.greenhouse.io/archer",
+      "postings": 1,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "asana",
+      "name": "Asana",
+      "kind": "greenhouse",
+      "target": "asana",
+      "url": "https://job-boards.greenhouse.io/asana",
+      "postings": 107,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "ashby",
+      "name": "Ashby",
+      "kind": "ashby",
+      "target": "ashby",
+      "url": "https://jobs.ashbyhq.com/ashby",
+      "postings": 79,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "atlas",
+      "name": "Atlas",
+      "kind": "ashby",
+      "target": "atlas",
+      "url": "https://jobs.ashbyhq.com/atlas",
+      "postings": 9,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "axonius",
+      "name": "Axonius",
+      "kind": "greenhouse",
+      "target": "axonius",
+      "url": "https://job-boards.greenhouse.io/axonius",
+      "postings": 19,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "bitwarden",
+      "name": "Bitwarden",
+      "kind": "greenhouse",
+      "target": "bitwarden",
+      "url": "https://job-boards.greenhouse.io/bitwarden",
+      "postings": 40,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "boom",
+      "name": "Boom",
+      "kind": "ashby",
+      "target": "boom",
+      "url": "https://jobs.ashbyhq.com/boom",
+      "postings": 11,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "bungie",
+      "name": "Bungie",
+      "kind": "greenhouse",
+      "target": "bungie",
+      "url": "https://job-boards.greenhouse.io/bungie",
+      "postings": 1,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "calm",
+      "name": "Calm",
+      "kind": "greenhouse",
+      "target": "calm",
+      "url": "https://job-boards.greenhouse.io/calm",
+      "postings": 1,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "checkout.com",
+      "name": "Checkout.Com",
+      "kind": "ashby",
+      "target": "checkout.com",
+      "url": "https://jobs.ashbyhq.com/checkout.com",
+      "postings": 156,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "chime",
+      "name": "Chime",
+      "kind": "greenhouse",
+      "target": "chime",
+      "url": "https://job-boards.greenhouse.io/chime",
+      "postings": 76,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "cockroachlabs",
+      "name": "Cockroachlabs",
+      "kind": "greenhouse",
+      "target": "cockroachlabs",
+      "url": "https://job-boards.greenhouse.io/cockroachlabs",
+      "postings": 11,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "cursor",
+      "name": "Cursor",
+      "kind": "ashby",
+      "target": "cursor",
+      "url": "https://jobs.ashbyhq.com/cursor",
+      "postings": 87,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "dashlane",
+      "name": "Dashlane",
+      "kind": "greenhouse",
+      "target": "dashlane",
+      "url": "https://job-boards.greenhouse.io/dashlane",
+      "postings": 13,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "discord",
+      "name": "Discord",
+      "kind": "greenhouse",
+      "target": "discord",
+      "url": "https://job-boards.greenhouse.io/discord",
+      "postings": 30,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "docker",
+      "name": "Docker",
+      "kind": "ashby",
+      "target": "docker",
+      "url": "https://jobs.ashbyhq.com/docker",
+      "postings": 47,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "drata",
+      "name": "Drata",
+      "kind": "ashby",
+      "target": "drata",
+      "url": "https://jobs.ashbyhq.com/drata",
+      "postings": 23,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "elevenlabs",
+      "name": "Elevenlabs",
+      "kind": "ashby",
+      "target": "elevenlabs",
+      "url": "https://jobs.ashbyhq.com/elevenlabs",
+      "postings": 106,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "fastly",
+      "name": "Fastly",
+      "kind": "greenhouse",
+      "target": "fastly",
+      "url": "https://job-boards.greenhouse.io/fastly",
+      "postings": 51,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "figure",
+      "name": "Figure",
+      "kind": "greenhouse",
+      "target": "figure",
+      "url": "https://job-boards.greenhouse.io/figure",
+      "postings": 31,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "formenergy",
+      "name": "Formenergy",
+      "kind": "ashby",
+      "target": "formenergy",
+      "url": "https://jobs.ashbyhq.com/formenergy",
+      "postings": 210,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "gopuff",
+      "name": "Gopuff",
+      "kind": "lever",
+      "target": "gopuff",
+      "url": "https://jobs.lever.co/gopuff",
+      "postings": 748,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "gorgias",
+      "name": "Gorgias",
+      "kind": "ashby",
+      "target": "gorgias",
+      "url": "https://jobs.ashbyhq.com/gorgias",
+      "postings": 15,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "healthcare",
+      "name": "Healthcare",
+      "kind": "lever",
+      "target": "healthcare",
+      "url": "https://jobs.lever.co/healthcare",
+      "postings": 5,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "influxdata",
+      "name": "Influxdata",
+      "kind": "ashby",
+      "target": "influxdata",
+      "url": "https://jobs.ashbyhq.com/influxdata",
+      "postings": 8,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "insitro",
+      "name": "Insitro",
+      "kind": "ashby",
+      "target": "insitro",
+      "url": "https://jobs.ashbyhq.com/insitro",
+      "postings": 12,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "intercom",
+      "name": "Intercom",
+      "kind": "greenhouse",
+      "target": "intercom",
+      "url": "https://job-boards.greenhouse.io/intercom",
+      "postings": 135,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "linear",
+      "name": "Linear",
+      "kind": "ashby",
+      "target": "linear",
+      "url": "https://jobs.ashbyhq.com/linear",
+      "postings": 30,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "matchgroup",
+      "name": "Matchgroup",
+      "kind": "lever",
+      "target": "matchgroup",
+      "url": "https://jobs.lever.co/matchgroup",
+      "postings": 73,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "materialize",
+      "name": "Materialize",
+      "kind": "ashby",
+      "target": "materialize",
+      "url": "https://jobs.ashbyhq.com/materialize",
+      "postings": 4,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "mercury",
+      "name": "Mercury",
+      "kind": "greenhouse",
+      "target": "mercury",
+      "url": "https://job-boards.greenhouse.io/mercury",
+      "postings": 67,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "metabase",
+      "name": "Metabase",
+      "kind": "lever",
+      "target": "metabase",
+      "url": "https://jobs.lever.co/metabase",
+      "postings": 21,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "midjourney",
+      "name": "Midjourney",
+      "kind": "ashby",
+      "target": "midjourney",
+      "url": "https://jobs.ashbyhq.com/midjourney",
+      "postings": 16,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "miro",
+      "name": "Miro",
+      "kind": "ashby",
+      "target": "miro",
+      "url": "https://jobs.ashbyhq.com/miro",
+      "postings": 13,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "mixpanel",
+      "name": "Mixpanel",
+      "kind": "greenhouse",
+      "target": "mixpanel",
+      "url": "https://job-boards.greenhouse.io/mixpanel",
+      "postings": 41,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "modernhealth",
+      "name": "Modernhealth",
+      "kind": "greenhouse",
+      "target": "modernhealth",
+      "url": "https://job-boards.greenhouse.io/modernhealth",
+      "postings": 5,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "motherduck",
+      "name": "Motherduck",
+      "kind": "ashby",
+      "target": "motherduck",
+      "url": "https://jobs.ashbyhq.com/motherduck",
+      "postings": 5,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "neon-ashby",
+      "name": "Neon",
+      "kind": "ashby",
+      "target": "neon",
+      "url": "https://jobs.ashbyhq.com/neon",
+      "postings": 1,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "neon-lever",
+      "name": "Neon",
+      "kind": "lever",
+      "target": "neon",
+      "url": "https://jobs.lever.co/neon",
+      "postings": 9,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "netlify",
+      "name": "Netlify",
+      "kind": "greenhouse",
+      "target": "netlify",
+      "url": "https://job-boards.greenhouse.io/netlify",
+      "postings": 5,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "netskope",
+      "name": "Netskope",
+      "kind": "greenhouse",
+      "target": "netskope",
+      "url": "https://job-boards.greenhouse.io/netskope",
+      "postings": 124,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "palantir",
+      "name": "Palantir",
+      "kind": "lever",
+      "target": "palantir",
+      "url": "https://jobs.lever.co/palantir",
+      "postings": 301,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "pathai",
+      "name": "Pathai",
+      "kind": "greenhouse",
+      "target": "pathai",
+      "url": "https://job-boards.greenhouse.io/pathai",
+      "postings": 19,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "pinecone",
+      "name": "Pinecone",
+      "kind": "ashby",
+      "target": "pinecone",
+      "url": "https://jobs.ashbyhq.com/pinecone",
+      "postings": 8,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "railway",
+      "name": "Railway",
+      "kind": "ashby",
+      "target": "railway",
+      "url": "https://jobs.ashbyhq.com/railway",
+      "postings": 7,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "ramp-greenhouse",
+      "name": "Ramp",
+      "kind": "greenhouse",
+      "target": "ramp",
+      "url": "https://job-boards.greenhouse.io/ramp",
+      "postings": 1,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "redis",
+      "name": "Redis",
+      "kind": "ashby",
+      "target": "redis",
+      "url": "https://jobs.ashbyhq.com/redis",
+      "postings": 28,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "redwoodmaterials",
+      "name": "Redwoodmaterials",
+      "kind": "greenhouse",
+      "target": "redwoodmaterials",
+      "url": "https://job-boards.greenhouse.io/redwoodmaterials",
+      "postings": 88,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "remote",
+      "name": "Remote",
+      "kind": "greenhouse",
+      "target": "remote",
+      "url": "https://job-boards.greenhouse.io/remote",
+      "postings": 2,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "render",
+      "name": "Render",
+      "kind": "ashby",
+      "target": "render",
+      "url": "https://jobs.ashbyhq.com/render",
+      "postings": 39,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "replit",
+      "name": "Replit",
+      "kind": "ashby",
+      "target": "replit",
+      "url": "https://jobs.ashbyhq.com/replit",
+      "postings": 38,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "runpod",
+      "name": "Runpod",
+      "kind": "ashby",
+      "target": "runpod",
+      "url": "https://jobs.ashbyhq.com/runpod",
+      "postings": 22,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "runway",
+      "name": "Runway",
+      "kind": "ashby",
+      "target": "runway",
+      "url": "https://jobs.ashbyhq.com/runway",
+      "postings": 3,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "snyk",
+      "name": "Snyk",
+      "kind": "ashby",
+      "target": "snyk",
+      "url": "https://jobs.ashbyhq.com/snyk",
+      "postings": 35,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "sofi",
+      "name": "Sofi",
+      "kind": "greenhouse",
+      "target": "sofi",
+      "url": "https://job-boards.greenhouse.io/sofi",
+      "postings": 57,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "space",
+      "name": "Space",
+      "kind": "greenhouse",
+      "target": "space",
+      "url": "https://job-boards.greenhouse.io/space",
+      "postings": 12,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "kind": "lever",
+      "target": "spotify",
+      "url": "https://jobs.lever.co/spotify",
+      "postings": 98,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "stabilityai",
+      "name": "Stabilityai",
+      "kind": "greenhouse",
+      "target": "stabilityai",
+      "url": "https://job-boards.greenhouse.io/stabilityai",
+      "postings": 3,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "supabase",
+      "name": "Supabase",
+      "kind": "ashby",
+      "target": "supabase",
+      "url": "https://jobs.ashbyhq.com/supabase",
+      "postings": 82,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "supercell",
+      "name": "Supercell",
+      "kind": "ashby",
+      "target": "supercell",
+      "url": "https://jobs.ashbyhq.com/supercell",
+      "postings": 28,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "talkspace",
+      "name": "Talkspace",
+      "kind": "greenhouse",
+      "target": "talkspace",
+      "url": "https://job-boards.greenhouse.io/talkspace",
+      "postings": 14,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "temporal",
+      "name": "Temporal",
+      "kind": "ashby",
+      "target": "temporal",
+      "url": "https://jobs.ashbyhq.com/temporal",
+      "postings": 90,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "veracode",
+      "name": "Veracode",
+      "kind": "greenhouse",
+      "target": "veracode",
+      "url": "https://job-boards.greenhouse.io/veracode",
+      "postings": 11,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "watershed-ashby",
+      "name": "Watershed",
+      "kind": "ashby",
+      "target": "watershed",
+      "url": "https://jobs.ashbyhq.com/watershed",
+      "postings": 42,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "watershed-greenhouse",
+      "name": "Watershed",
+      "kind": "greenhouse",
+      "target": "watershed",
+      "url": "https://job-boards.greenhouse.io/watershed",
+      "postings": 8,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "weaviate",
+      "name": "Weaviate",
+      "kind": "ashby",
+      "target": "weaviate",
+      "url": "https://jobs.ashbyhq.com/weaviate",
+      "postings": 2,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "webflow",
+      "name": "Webflow",
+      "kind": "ashby",
+      "target": "webflow",
+      "url": "https://jobs.ashbyhq.com/webflow",
+      "postings": 30,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "whoop",
+      "name": "Whoop",
+      "kind": "ashby",
+      "target": "whoop",
+      "url": "https://jobs.ashbyhq.com/whoop",
+      "postings": 107,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "wise",
+      "name": "Wise",
+      "kind": "greenhouse",
+      "target": "wise",
+      "url": "https://job-boards.greenhouse.io/wise",
+      "postings": 18,
+      "earlyCareer": 0,
+      "sector": "tech"
+    },
+    {
+      "id": "zscaler",
+      "name": "Zscaler",
+      "kind": "greenhouse",
+      "target": "zscaler",
+      "url": "https://job-boards.greenhouse.io/zscaler",
+      "postings": 384,
+      "earlyCareer": 0,
+      "sector": "tech"
+    }
+  ]
+}
