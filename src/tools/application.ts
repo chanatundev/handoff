@@ -12,11 +12,15 @@ export const authorization = (field: BrowserField) =>
     .test([field.name, field.id, field.label, field.groupLabel].join(" "));
 export const decline = (label: string) => /(?:decline|do not (?:wish|want)|prefer not|choose not|don't wish|don’t wish)/i.test(label);
 
-export function findAnswer(entries: AnswerEntry[], question: string, opportunity: string) {
-  return entries.filter(entry => normalize(entry.question) === normalize(question) &&
-    (entry.opportunity === null ? ["links", "logistics"].includes(entry.category) :
-      normalize(entry.opportunity) === normalize(opportunity)))
-    .sort((a, b) => Number(b.opportunity !== null) - Number(a.opportunity !== null))[0];
+export function answerEntries(entries: AnswerEntry[], opportunity?: string) {
+  return entries.filter(entry => entry.opportunity === null ||
+    (opportunity !== undefined && normalize(entry.opportunity) === normalize(opportunity)));
+}
+
+export function findAnswer(entries: AnswerEntry[], question: string, opportunity?: string) {
+  const matches = answerEntries(entries, opportunity).filter(entry =>
+    entry.id === question || normalize(entry.question) === normalize(question));
+  return matches.find(entry => entry.opportunity !== null) ?? matches[0];
 }
 
 export function matchingOption(field: BrowserField, value: string) {

@@ -40,7 +40,7 @@ const stateList = new RegExp(
 
 type Criterion = keyof Omit<EligibilityCriteria, "evidence">;
 
-export function parseEligibilityCriteria(text: string) {
+export function parseEligibilityCriteria(text: string, { employment = false } = {}) {
   const criteria: EligibilityCriteria = { evidence: [] };
   const conflicts = new Set<string>();
   const quotes = new Map<Criterion, string>();
@@ -92,7 +92,10 @@ export function parseEligibilityCriteria(text: string) {
       add("school_level", schoolLevel, "School level is " + schoolLevel + ".", quote);
     }
   }
-  for (const [quote, names] of text.matchAll(stateList)) {
+  for (const match of text.matchAll(stateList)) {
+    const [quote, names] = match;
+    if (employment && !/\b(?:must|required to)\s+(?:currently\s+)?(?:live|reside|be residents?)\s*$/i
+      .test(text.slice(Math.max(0, match.index - 90), match.index))) continue;
     const states = [...new Set(names.split(stateSeparator).map((name: string) => stateCodes.get(name)!))].sort();
     add("states", states, "Accepted states are " + states.join(", ") + ".", quote);
   }
@@ -134,8 +137,10 @@ export function parseEligibilityCriteria(text: string) {
   return { ...criteria, conflicts, quotes };
 }
 
-export function checkEligibility(opportunity: Opportunity, snapshotText: string, profile: Profile): Opportunity {
-  const criteria = parseEligibilityCriteria(snapshotText);
+export function checkEligibility(
+  opportunity: Opportunity, snapshotText: string, profile: Profile, options?: Parameters<typeof parseEligibilityCriteria>[1],
+): Opportunity {
+  const criteria = parseEligibilityCriteria(snapshotText, options);
   const reasons = opportunity.reasons.filter(({ source_quote }) => source_quote.trim() && snapshotText.includes(source_quote));
   function addReason(claim: string, source_quote: string) {
     if (!reasons.some((entry) => entry.claim === claim && entry.source_quote === source_quote)) {

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
 import { detectPageAnomalies } from "./extract.js";
-import { authorization, demographic, decline, fieldLabel, findAnswer, matchingOption, profileMapping } from "./application.js";
+import { answerEntries, authorization, demographic, decline, fieldLabel, findAnswer, matchingOption, profileMapping } from "./application.js";
 import { isAllowedUrl } from "../policy/gate.js";
 import type {
   BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
@@ -162,55 +162,57 @@ export async function fillApplication({
         }
       } else {
         const mapCall = makeCall("mapFields", { url });
-        const entries = application ? [] : profile.answer_library.filter(entry =>
-          entry.opportunity === opportunity || entry.opportunity === null && ["links", "logistics"].includes(entry.category));
+        const entries = answerEntries(profile.answer_library, opportunity);
+        const mockQuestions: Record<string, string> = {
+          project_title: "Project Title", track: "Track", repo_url: "GitHub URL",
+          ...(!draftQuestion && { abstract: "What does your AI safety project test?" }),
+        };
+        const questionFor = (field: BrowserField) =>
+          (!application && opportunity === "Triangle Youth AI" ? mockQuestions[field.name ?? ""] : undefined) ?? fieldLabel(field);
         const mapped = await dispatch(mapCall, async (active) => {
           if (application && smokeFields) return { json: [], cost_usd: 0, usage: undefined, cost_source: undefined };
-          return llm!.mapFields(currentPage, { ...profile, answer_library: entries }, active);
+          return llm!.mapFields(currentPage, { ...profile, answer_library: application ? [] : entries }, active);
         });
         if (!("value" in mapped)) return result;
         const { json: mappings, cost_usd, usage, cost_source } = mapped.value;
         await record({ step: mapCall.step, tool: mapCall.tool, cost_usd, usage, cost_source });
 
-        const derived = application ? profileMapping(currentPage, profile, application.links) : [];
         if (application) {
-          for (const { selector, value } of derived) {
+          for (const { selector, value } of profileMapping(currentPage, profile, application.links)) {
             accepted.set(selector, { value });
           }
-          for (const field of fields) {
-            if (field.disabled || field.hidden || authorization(field) || accepted.has(field.selector)) continue;
-            if (demographic(field)) {
-              const value = field.options?.find(option => option.value && decline(option.label))?.value;
-              if (value) accepted.set(field.selector, { value });
-              else if (["radio", "checkbox"].includes(field.type) && decline(field.label)) {
-                accepted.set(field.selector, { value: field.label });
-              }
-              continue;
+        }
+        for (const field of application || draftQuestion ? fields : []) {
+          if (field.disabled || field.hidden || authorization(field) || accepted.has(field.selector)) continue;
+          if (application && demographic(field)) {
+            const value = field.options?.find(option => option.value && decline(option.label))?.value;
+            if (value) accepted.set(field.selector, { value });
+            else if (["radio", "checkbox"].includes(field.type) && decline(field.label)) {
+              accepted.set(field.selector, { value: field.label });
             }
-            const question = fieldLabel(field);
-            if (!question || (!fillableTypes.has(field.type) && !["radio", "checkbox"].includes(field.type))) continue;
-            const answer = findAnswer(profile.answer_library, question, application.organizer);
-            if (answer) {
-              const value = field.type === "select" ? matchingOption(field, answer.answer) :
-                ["radio", "checkbox"].includes(field.type) ? (field.label.trim().toLowerCase() === answer.answer.toLowerCase() ? answer.answer : undefined) :
-                field.type === "file" ? undefined : answer.answer;
-              if (value) accepted.set(field.selector, { value, answerId: answer.id });
-            } else if (field.required && (field.type === "textarea" || field.type === "text" && /[?]|^(?:describe|tell us|explain|please (?:describe|share|list))/i.test(question)) && draftQuestion) {
-              const call = makeCall("draft_answer", { url });
-              const drafted = await dispatch(call, active => draftQuestion(question, call.step, active));
-              if ("value" in drafted && drafted.value) accepted.set(field.selector, drafted.value);
-            }
+            continue;
+          }
+          const question = questionFor(field);
+          if (!question || field.type === "file" ||
+              (!fillableTypes.has(field.type) && !(application && ["radio", "checkbox"].includes(field.type)))) continue;
+          const answer = findAnswer(entries, question, opportunity);
+          if (answer) {
+            const value = field.type === "select" ? matchingOption(field, answer.answer) :
+              ["radio", "checkbox"].includes(field.type) ? (field.label.trim().toLowerCase() === answer.answer.toLowerCase() ? answer.answer : undefined) :
+              answer.answer;
+            if (value) accepted.set(field.selector, { value, answerId: answer.id });
+          } else if (draftQuestion && field.required && (field.type === "textarea" ||
+              field.type === "text" && /[?]|^(?:describe|tell us|explain|please (?:describe|share|list))/i.test(question))) {
+            const call = makeCall("draft_answer", { url });
+            const drafted = await dispatch(call, active => draftQuestion(question, call.step, active));
+            if ("value" in drafted && drafted.value) accepted.set(field.selector, drafted.value);
           }
         }
         for (const { selector, value } of mappings) {
           const field = fieldsBySelector.get(selector);
           if (!field || accepted.has(selector) || authorization(field) || (application && demographic(field))) continue;
           if (application && field.required) continue;
-          const mockQuestions: Record<string, string> = {
-            project_title: "Project Title", track: "Track", abstract: "What does your AI safety project test?", repo_url: "GitHub URL",
-          };
-          const question = (opportunity === "Triangle Youth AI" ? mockQuestions[field.name ?? ""] : undefined) || fieldLabel(field);
-          const answer = !application && findAnswer(entries, question, opportunity ?? "");
+          const answer = !application && findAnswer(entries, questionFor(field), opportunity);
           if (field.type === "file" ? value === profile.attachment_path && resolve(value) === uploadPath : trustedValues.has(value)) {
             accepted.set(selector, { value });
           } else if (answer && answer.answer === value) {
