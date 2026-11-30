@@ -514,7 +514,6 @@ details.disclose{padding:0}
 @media (max-width:900px){
   .shell{grid-template-columns:minmax(0,1fr)}
   .mainhead .hide-sm{display:none}
-  .table td:first-child{width:100%;max-width:0}
   .opp>div{overflow:hidden}
   .opp small{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .auto{flex-wrap:wrap;margin-bottom:16px}
@@ -863,3 +862,59 @@ button.doc-open:hover .doc-name{text-decoration:underline;text-underline-offset:
 .preview-fail{color:var(--color-muted);font-size:var(--text-sm);padding:24px}
 @media (max-width:640px){.preview,.preview-frame{min-height:60dvh}}
 a.btn-primary{color:var(--color-on-solid)}
+
+/* ---------- web search: set apart from the source list, it finds new sources ---------- */
+.discover{margin-top:18px;padding:14px 16px;border:1.5px solid var(--color-solid);border-radius:var(--radius-md);background:var(--color-accent-tint)} /* taste-skill-ignore: distinct feature block */
+.discover h3{display:flex;align-items:center;gap:8px;font-size:15px;font-weight:600}
+.discover h3 svg{flex:none;color:var(--color-accent)}
+.discover-lead{font-size:var(--text-sm);color:var(--color-ink);margin-top:2px}
+.discover .input{background:var(--color-surface)}
+.discover-bar{display:flex;align-items:flex-end;gap:8px;margin-top:10px}
+.discover-bar>.input,.discover-bar>.fld{flex:1;min-width:0}
+.discover-bar>.input{height:34px}
+.discover-bar .btn{flex:none}
+.discover-note,.websearch-state{font-size:var(--text-sm);margin-top:8px}
+.discover-note:empty{display:none}
+.discover-note[data-bad=true],.websearch-state[data-bad=true]{color:var(--color-danger);font-weight:500}
+.hits{list-style:none;padding:0;margin-top:10px;max-height:264px;overflow:auto;border:1px solid var(--color-rule);border-radius:var(--radius-md);background:var(--color-surface)} /* taste-skill-ignore: product UI: structural rule */
+.hit{display:flex;align-items:center;gap:8px;padding:8px 10px;border-top:1px solid var(--color-rule)} /* taste-skill-ignore: product UI: structural rule */
+.hit:first-child{border-top:0}
+.hit-pick{flex:1;min-width:0;align-items:center;margin:0}
+.hit-pick input{flex:none;margin:0}
+.hit .posting small{display:flex;align-items:center;gap:6px;margin-top:2px}
+.hit-actions{flex:none;display:flex;align-items:center;gap:4px}
+.discover-add{min-width:138px}
+.discover-foot{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:10px}
+.discover-foot .push{flex:1}
+.discover-foot .pick-tally{color:var(--color-ink)}
+.websearch{margin:0 0 18px}
+.websearch-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.websearch .discover-bar{align-items:flex-start}
+.websearch .discover-bar .btn{margin-top:22px}
+@media (max-width:640px){
+  .discover{padding:12px}
+  .discover-bar{flex-direction:column;align-items:stretch}
+  .discover-bar>.input{flex:none}
+  .websearch .discover-bar .btn{margin-top:0}
+  .hit{flex-direction:column;align-items:stretch;gap:4px}
+  .hit-actions{padding-left:23px;flex-wrap:wrap}
+}
+
+/* ---------- submit on approval ---------- */
+.mini-ready{margin-bottom:16px}
+.mini-ready .mini-head{flex-wrap:wrap;gap:8px 14px}
+.mini-ready .mini-head h2{margin-right:auto}
+.mini-list li+li{border-top:1px solid var(--color-rule)} /* taste-skill-ignore: product UI: structural rule */
+.mini-list li .mini-row{border-top:0}
+.mini-list li.has-act{display:flex;align-items:center;gap:8px}
+.mini-list li.has-act .mini-row{flex:1;min-width:0}
+.mini-list li.has-act>.btn{flex:none;margin-right:12px;min-width:76px}
+.bulk-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:10px;padding:10px 14px;border:1.5px solid var(--color-solid);border-radius:var(--radius-md);background:var(--color-accent-tint);font-size:var(--text-sm)} /* taste-skill-ignore: selection bar */
+.bulk-bar b{margin-right:auto}
+.table th.sel,.table td.sel{width:40px;padding:0 0 0 14px;cursor:default}
+.table .sel+th,.table .sel+td{padding-left:10px}
+.table .act{text-align:right}
+.approve{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;margin-top:16px;font-size:var(--text-sm)}
+.eyebrow{font-size:var(--text-xs);font-weight:600;color:var(--color-muted);margin-bottom:4px}
+@media (max-width:900px){.table td.pos{width:100%;max-width:0}.table td.sel{width:auto;max-width:none}}
+@media (max-width:640px){.mini-list li.has-act .mini-row{padding-right:4px}.mini-list li.has-act .chip{display:none}}

@@ -1,19 +1,24 @@
-// New run: pick sources (default all), see the models, optionally change them for this run.
-import { $, api, el, STAGES, STAGE_LABEL, announce, problem, uid } from './ui.js';
+// New run: discover with web search, or pick sources (demo portals ticked by default),
+// see the models and optionally change them for this run.
+import { $, api, el, STAGES, STAGE_LABEL, announce, confirmDialog, problem, uid } from './ui.js';
 import {
   config, loadConfig, stageHead, stageRow, stageSummary, unavailableReason, unavailableNote, stagesCopy,
-  enabledSources, kindChip, keywordsText, loadPostings, postingLine, autoSubmitOn,
+  enabledSources, kindChip, keywordsText, loadPostings, postingLine, autoSubmitOn, MAX_POSTINGS,
 } from './config.js';
+import { discoverBlock, searchSource } from './discover.js';
+
+/** Starting more runs than this asks first. */
+const CONFIRM_ABOVE = 10;
 
 const dialog = () => $('newrun');
 
-export async function openNewRun({ onStarted, onSettings }) {
+export async function openNewRun({ onStarted, onSettings, onSourcesChange = () => {}, discover = false }) {
   const box = dialog();
   const form = $('newrun-form');
   form.replaceChildren(el('div', { className: 'dlg-body' }, el('p', { className: 'muted', textContent: 'Loading…' })));
   if (!box.open) box.showModal();
   await loadConfig(!config.sources || !config.settings);
-  build(form, { onStarted, onSettings });
+  build(form, { onStarted, onSettings, onSourcesChange, discover });
 }
 
 /** The server can't start runs (it predates the job queue, or is unreachable). */
@@ -29,7 +34,7 @@ function unsupported(form) {
   close.focus();
 }
 
-function build(form, { onStarted, onSettings }) {
+function build(form, { onStarted, onSettings, onSourcesChange, discover }) {
   if (!config.sources) { unsupported(form); return; }
   const base = stagesCopy(config.settings?.stages);
   const stages = stagesCopy(config.settings?.stages);
@@ -42,19 +47,35 @@ function build(form, { onStarted, onSettings }) {
     el('h2', { id: 'newrun-title', textContent: 'New run' }),
     el('p', { textContent: autoSubmitOn()
       ? 'Handoff finds postings, checks you’re eligible, drafts answers, fills the form and submits it. It never pays, signs or gives consent, and it stops to ask when something looks wrong.'
-      : 'Handoff finds the opportunity, checks you’re eligible, drafts answers and fills the form. Then it stops before submit and hands you a Handoff Card.' }));
+      : 'Handoff finds the opportunity, checks you’re eligible, drafts answers and fills the form. Nothing is sent until you approve it with one click.' }));
 
-  // Sources: the enabled ones, all ticked. Each can narrow to specific postings.
+  /** Queue runs, close the dialog and hand the jobs to the dashboard. */
+  const queue = async (body) => {
+    const result = await api('/api/jobs', { method: 'POST', body });
+    const jobs = Array.isArray(result?.jobs) ? result.jobs : [];
+    dialog().close();
+    const queued = jobs.filter((j) => j.state === 'queued').length;
+    announce(`${jobs.length} run${jobs.length === 1 ? '' : 's'} started${queued ? `, ${queued} queued` : ''}.`);
+    onStarted(jobs);
+  };
+  const overrides = () => {
+    const override = Object.fromEntries(STAGES.filter((s) => JSON.stringify(stages[s]) !== JSON.stringify(base[s])).map((s) => [s, stages[s]]));
+    return Object.keys(override).length ? { stages: override } : {};
+  };
+
+  // Sources: only the demo portals start ticked, so a run never fans out to every board by accident.
+  // Web search isn't in this list; it has its own block above.
   const sourcesSet = el('fieldset', { className: 'dlg-sec' }, el('legend', { textContent: 'Sources' }));
-  const usable = enabledSources();
-  const pickers = usable.map((source) => sourcePick(source, () => update()));
-  const boxes = pickers.map((p) => p.box);
+  const usable = enabledSources().filter((s) => s.kind !== 'search');
+  const pickers = usable.map((source) => sourcePick(source, () => update(), source.kind === 'mock'));
   let tools = null;
+  let list = null;
   if (pickers.length) {
     tools = pickTools(pickers, () => update());
-    sourcesSet.append(tools.node, el('div', { className: 'pick-list' }, pickers.map((p) => p.node), tools.empty));
+    list = el('div', { className: 'pick-list' }, pickers.map((p) => p.node), tools.empty);
+    sourcesSet.append(tools.node, list);
   } else {
-    sourcesSet.append(el('p', { className: 'hint' }, config.sources?.length ? 'Every source is turned off. ' : 'No sources are set up yet. ',
+    sourcesSet.append(el('p', { className: 'hint' }, config.sources?.some((s) => s.kind !== 'search') ? 'Every source is turned off. ' : 'No sources are set up yet. ',
       Object.assign(el('button', { type: 'button', className: 'link-inline', textContent: 'Manage sources in Settings' }), {
         onclick: () => { dialog().close(); onSettings('set-sources'); },
       }), '.'));
@@ -95,7 +116,21 @@ function build(form, { onStarted, onSettings }) {
     el('p', { className: 'hint', textContent: [max && `${max} at a time, the rest queue`, cap && `$${cap.toFixed(2)} cap per run`].filter(Boolean).join(' · ') }),
     el('span', { className: 'push' }), cancel, start);
 
-  const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
+  const search = searchSource();
+  const discovery = search && discoverBlock(search, {
+    apply: (id, ids) => queue({ sources: [id], postings: { [id]: ids }, ...overrides() }),
+    // A kept board joins the checklist right away, unticked.
+    added: (source) => {
+      if (!list) return;
+      const pick = sourcePick(source, () => update(), false);
+      pickers.push(pick);
+      list.insertBefore(pick.node, tools.empty);
+      update();
+    },
+    changed: () => onSourcesChange(),
+  });
+
+  const picked = () => pickers.filter((p) => p.box.checked).map((p) => p.box.value);
   const update = () => {
     const n = picked().length;
     tools?.sync();
@@ -109,22 +144,19 @@ function build(form, { onStarted, onSettings }) {
     e.preventDefault();
     const sources = picked();
     if (!sources.length) { error.textContent = 'Pick at least one source.'; return; }
-    const override = Object.fromEntries(STAGES.filter((s) => JSON.stringify(stages[s]) !== JSON.stringify(base[s])).map((s) => [s, stages[s]]));
     const postings = Object.fromEntries(pickers.filter((p) => p.box.checked && p.postings().length).map((p) => [p.box.value, p.postings()]));
+    if (sources.length > CONFIRM_ABOVE) {
+      const ok = await confirmDialog({
+        title: `Start ${sources.length} runs?`,
+        body: `They queue ${max ?? 2} at a time.${autoSubmitOn() ? ' Each run can submit applications on its own.' : ''}`,
+        confirm: `Start ${sources.length} runs`,
+      });
+      if (!ok) { start.focus(); return; }
+    }
     start.disabled = true;
     start.textContent = 'Starting…';
     try {
-      const body = {
-        sources,
-        ...(Object.keys(postings).length && { postings }),
-        ...(Object.keys(override).length && { stages: override }),
-      };
-      const result = await api('/api/jobs', { method: 'POST', body });
-      const jobs = Array.isArray(result?.jobs) ? result.jobs : [];
-      dialog().close();
-      const queued = jobs.filter((j) => j.state === 'queued').length;
-      announce(`${jobs.length} run${jobs.length === 1 ? '' : 's'} started${queued ? `, ${queued} queued` : ''}.`);
-      onStarted(jobs);
+      await queue({ sources, ...(Object.keys(postings).length && { postings }), ...overrides() });
     } catch (err) {
       update();
       error.textContent = err.status === 404
@@ -133,8 +165,14 @@ function build(form, { onStarted, onSettings }) {
     }
   };
 
-  form.replaceChildren(el('div', { className: 'dlg-body' }, head, sourcesSet, models, error), foot);
-  (start.disabled ? boxes[0] : start)?.focus();
+  form.replaceChildren(el('div', { className: 'dlg-body' }, head, discovery?.node, sourcesSet, models, error), foot);
+  if (discover && discovery) {
+    discovery.input.focus({ preventScroll: true });
+    discovery.node.scrollIntoView({ block: 'start' });
+  } else {
+    (start.disabled ? pickers[0]?.box : start)?.focus({ preventScroll: true });
+    form.querySelector('.dlg-body').scrollTop = 0;
+  }
 }
 
 /** Search, "select all shown" and a running count, so a long source list stays usable. */
@@ -170,8 +208,8 @@ function pickTools(pickers, onChange) {
  * A compact source checkbox with an optional "Postings" disclosure. No postings ticked means
  * the agent picks the best matches itself.
  */
-function sourcePick(source, onChange) {
-  const box = el('input', { type: 'checkbox', value: source.id, checked: true });
+function sourcePick(source, onChange, checked) {
+  const box = el('input', { type: 'checkbox', value: source.id, checked });
   box.onchange = onChange;
   const chosen = new Set();
   const label = el('span', { textContent: 'Postings' });
@@ -191,10 +229,11 @@ function sourcePick(source, onChange) {
         return;
       }
       body.replaceChildren(
-        el('p', { className: 'hint', textContent: `Leave all unticked and Handoff picks up to 3 of the best matches.` }),
+        el('p', { className: 'hint', textContent: `Tick up to ${MAX_POSTINGS}, or leave all unticked and Handoff picks the best matches.` }),
         el('div', { className: 'check-list postings-checks' }, list.map((p) => {
           const pick = el('input', { type: 'checkbox', value: p.id, checked: chosen.has(p.id) });
           pick.onchange = () => {
+            if (pick.checked && chosen.size >= MAX_POSTINGS) { pick.checked = false; announce(`Up to ${MAX_POSTINGS} postings per source.`); return; }
             if (pick.checked) { chosen.add(p.id); box.checked = true; } else chosen.delete(p.id);
             note(); onChange();
           };

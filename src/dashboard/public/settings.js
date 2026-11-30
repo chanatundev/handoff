@@ -15,6 +15,7 @@ const INTERVALS = [
 
 let draft = null; // edited copy of config.settings
 let onSaved = () => {};
+let onDiscover = () => {};
 
 const dirty = () => draft && JSON.stringify(draft) !== JSON.stringify(normalize(config.settings));
 
@@ -22,8 +23,8 @@ function normalize(settings) {
   const copy = cloneJson(settings);
   copy.stages = stagesCopy(copy.stages);
   copy.schedule = { enabled: false, intervalMinutes: 60, sources: [], ...copy.schedule };
-  // v4: a server that predates autoSubmit gets no key (it would be stripped anyway).
-  if ('autoSubmit' in copy) copy.autoSubmit = copy.autoSubmit !== false;
+  // A server that predates autoSubmit gets no key (it would be stripped anyway).
+  if ('autoSubmit' in copy) copy.autoSubmit = copy.autoSubmit === true;
   return copy;
 }
 
@@ -33,8 +34,9 @@ export function settingsReplaced(previous) {
 }
 
 /** Render the Settings page into `root`. Safe to call on every visit; it keeps unsaved edits. */
-export async function showSettings(root, { saved } = {}) {
+export async function showSettings(root, { saved, discover } = {}) {
   onSaved = saved ?? onSaved;
+  onDiscover = discover ?? onDiscover;
   if (!config.settings) root.replaceChildren(pageState('Loading settings…'));
   await loadConfig(!config.settings);
   if (!config.settings) {
@@ -52,7 +54,7 @@ function build(root) {
   const sync = () => bar.set(dirty() ? 'dirty' : 'clean');
   const page = el('div', { className: 'page-wide' });
 
-  // The rule, first: what Handoff may do on its own, and what it never does.
+  // Advanced, last: letting Handoff submit without asking.
   const submitPanel = autoSubmitPanel(sync);
 
   // Models
@@ -131,12 +133,13 @@ function build(root) {
     el('div', { className: 'panel-head row' },
       el('div', {},
         el('h2', { id: 'set-auto', textContent: 'Schedule' }),
-        el('p', { textContent: 'Autonomous mode: Handoff looks for new postings on a timer and applies on its own, following the Autonomous submit switch above.' })),
+        el('p', { textContent: 'Autonomous mode: on a timer, Handoff finds and fills applications on its own; you approve each submit with one click (unless “Submit without asking” is on).' })),
       toggle),
     details);
 
   // Sources save on their own; the schedule's source list follows them.
   const sources = sourcesPanel({
+    onDiscover: () => onDiscover(),
     onChange: () => {
       const next = sourcesField(schedule, sync);
       sourceField.replaceWith(next);
@@ -146,11 +149,11 @@ function build(root) {
   });
 
   page.append(tocLayout([
-    { id: 'set-submit', label: 'Autonomous submit', node: submitPanel },
     { id: 'set-sources', label: 'Sources', node: sources },
     { id: 'set-models', label: 'Models', node: models },
     { id: 'set-runs', label: 'Runs', node: runs },
     { id: 'set-auto', label: 'Schedule', node: auto },
+    { id: 'set-submit', label: 'Advanced: submit', node: submitPanel },
   ], { label: 'Settings sections', after: [bar.bar] }));
   bar.set(dirty() ? 'dirty' : 'clean');
 
@@ -187,40 +190,34 @@ function build(root) {
   root.replaceChildren(page);
 }
 
-/** Autonomous submit (v4). On a server without it, say what that server does instead. */
+/** "Submit without asking": advanced and off by default. On a server without it, say what that server does. */
 function autoSubmitPanel(sync) {
   const head = el('div', { className: 'panel-head row' });
-  const section = el('section', { className: 'panel panel-key', ariaLabelledby: 'set-submit' }, head);
+  const section = el('section', { className: 'panel', ariaLabelledby: 'set-submit' }, el('p', { className: 'eyebrow', textContent: 'Advanced' }), head);
   const fixed = el('p', { className: 'rule-note' }, icon(ICONS.lock),
     el('span', {}, el('b', { textContent: 'Pay, sign and consent are always yours. ' }),
       'Fixed in code: no setting, schedule or page can let Handoff do them.'));
   if (!('autoSubmit' in draft)) {
-    head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Autonomous submit' }),
-      el('p', { textContent: 'This Handoff server always stops before submit. Update Handoff to let it submit on its own.' })));
+    head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Submit without asking' }),
+      el('p', { textContent: 'This Handoff server always stops before submit.' })));
     section.append(fixed);
     return section;
   }
-  const desc = el('p', { id: 'set-submit-desc' });
-  const describe = () => {
-    desc.textContent = draft.autoSubmit
-      ? 'On: Handoff submits applications and sends the emails they require on its own. It stops and asks you when something looks wrong.'
-      : 'Off: Handoff fills everything, then stops before submit. You submit from the Handoff Card.';
-  };
-  const toggle = switchButton('Autonomous submit', draft.autoSubmit, (on) => {
+  const desc = el('p', { id: 'set-submit-desc', textContent: 'Off: Handoff fills each application and waits for your approval. On: it submits on its own when every rule passes.' });
+  const toggle = switchButton('Submit without asking', draft.autoSubmit, (on) => {
     draft.autoSubmit = on;
     toggle.setAttribute('aria-checked', String(on));
-    describe(); sync();
+    sync();
   });
   toggle.removeAttribute('aria-label');
   toggle.setAttribute('aria-labelledby', 'set-submit');
   toggle.setAttribute('aria-describedby', 'set-submit-desc');
-  describe();
-  head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Autonomous submit' }), desc), toggle);
+  head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Submit without asking' }), desc), toggle);
   if ('maxSubmissionsPerDay' in draft) {
     const perDay = el('input', { className: 'input', type: 'number', min: '0', max: '50', step: '1', inputMode: 'numeric', value: String(draft.maxSubmissionsPerDay) });
     const perDayField = field('Submissions per day', perDay, {
       id: 'set-per-day',
-      hint: 'Handoff only submits when the opportunity is eligible, nothing looked wrong, every required field is filled, and today’s limit isn’t reached. 0 means it never submits on its own.',
+      hint: 'Counts approved and automatic submits. Handoff only submits when the opportunity is eligible, nothing looked wrong, every required field is filled, and today’s limit isn’t reached. 0 means nothing is submitted.',
     });
     perDay.oninput = () => {
       const n = Number(perDay.value);

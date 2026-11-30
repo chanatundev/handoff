@@ -1,10 +1,11 @@
 // Job sources: the boards and postings Handoff applies from. Changes save straight away.
 import {
-  api, el, icon, ICONS, announce, confirmDialog, field, modal, problem, switchButton, uid,
+  api, el, fill, icon, ICONS, announce, confirmDialog, field, modal, problem, switchButton, uid,
 } from './ui.js';
 import {
   config, SOURCE_KIND, kindChip, keywordsText, loadPostings, forgetPostings, postingLine,
 } from './config.js';
+import { searchReason } from './discover.js';
 
 const ADDABLE = ['greenhouse', 'lever', 'ashby', 'url'];
 const BOARD = {
@@ -28,15 +29,17 @@ const splitKeywords = (v) => v.split(',').map((k) => k.trim()).filter(Boolean);
 let changed = () => {};
 
 const PAGE = 40;
+const SUMMARY_PAGE = 8; // everything is on by default, so the summary stays short
 const PARALLEL = 6;
 const BOARDS = ['greenhouse', 'lever', 'ashby'];
-const FILTERS = [['all', 'All'], ['greenhouse', 'Greenhouse'], ['lever', 'Lever'], ['ashby', 'Ashby'], ['search', 'Web search'], ['mock', 'Demo'], ['url', 'Job URL']];
+const FILTERS = [['all', 'All'], ['greenhouse', 'Greenhouse'], ['lever', 'Lever'], ['ashby', 'Ashby'], ['mock', 'Demo'], ['url', 'Job URL']];
 
 // Module level, so leaving Settings keeps the view, and a bulk change keeps reporting.
-const view = { browse: false, query: '', kind: 'all', onlyOn: false, limit: PAGE };
+const view = { browse: false, query: '', kind: 'all', onlyOn: false, limit: SUMMARY_PAGE };
 let bulk = null; // { on, done, total } while "Enable/Disable all shown" runs
 let report = ''; // the last bulk result
 let redraw = () => {};
+let discover = () => {};
 
 const isOn = (s) => s.enabled !== false;
 const count = (n, noun = 'source') => `${n} ${noun}${n === 1 ? '' : 's'}`;
@@ -45,15 +48,26 @@ function store(id, next) {
   config.sources = config.sources.map((s) => (s.id === id ? { ...s, ...next } : s));
 }
 
+/** The checklist sources. Web search has its own card above the list. */
+const listed = () => config.sources.filter((s) => s.kind !== 'search');
+
 function matching() {
   const q = view.query.trim().toLowerCase();
-  return config.sources.filter((s) => (view.kind === 'all' || s.kind === view.kind)
+  return listed().filter((s) => (view.kind === 'all' || s.kind === view.kind)
     && (!view.onlyOn || isOn(s))
     && (!q || `${s.name} ${s.target ?? ''}`.toLowerCase().includes(q)));
 }
 
-export function sourcesPanel({ onChange } = {}) {
+/** Sources changed outside this panel (the New run dialog): redraw and tell the other views. */
+export function sourcesChanged() {
+  redraw();
+  changed();
+}
+
+export function sourcesPanel({ onChange, onDiscover } = {}) {
   changed = onChange ?? changed;
+  discover = onDiscover ?? discover;
+  const searchCards = el('div', { className: 'websearch-slot' });
   const status = el('p', { className: 'upload-status', role: 'status' });
   const add = el('button', { type: 'button', className: 'btn btn-sm' }, icon(ICONS.plus, 12), 'Add source');
   const formSlot = el('div');
@@ -88,20 +102,20 @@ export function sourcesPanel({ onChange } = {}) {
     el('div', { className: 'panel-head row' },
       el('div', {},
         el('h2', { id: 'set-sources', textContent: 'Sources' }),
-        el('p', { textContent: 'Job boards and postings Handoff applies from. Keywords pick which postings count. Changes here save right away.' })),
+        el('p', { textContent: 'Job boards and postings Handoff applies from. Built-in sources are on by default; turn off the ones you don’t want. Changes here save right away.' })),
       add),
-    formSlot, tools, summaryHead, progress, result, status, list, listNote, more, summaryBar);
+    searchCards, formSlot, tools, summaryHead, progress, result, status, list, listNote, more, summaryBar);
 
   /** Counts and buttons only: rows stay put, so a switch flipped by mistake can be flipped back. */
   const counts = () => {
     if (!config.sources) return;
-    const on = config.sources.filter(isOn).length;
-    const offBoards = config.sources.filter((s) => BOARDS.includes(s.kind) && !isOn(s)).length;
-    const offOther = config.sources.length - on - offBoards;
+    const on = listed().filter(isOn).length;
+    const offBoards = listed().filter((s) => BOARDS.includes(s.kind) && !isOn(s)).length;
+    const offOther = listed().length - on - offBoards;
     summaryHead.textContent = `Enabled (${on})`;
     available.textContent = [offBoards && `${count(offBoards, 'job board')} available`, offOther && `${count(offOther, 'other source')} off`].filter(Boolean).join(' · ') || 'Every source is on';
     const found = matching();
-    matches.textContent = `${found.length} of ${count(config.sources.length)}`;
+    matches.textContent = `${found.length} of ${count(listed().length)}`;
     enableAll.disabled = Boolean(bulk) || !found.some((s) => !isOn(s));
     disableAll.disabled = Boolean(bulk) || !found.some(isOn);
     progress.hidden = !bulk;
@@ -118,20 +132,25 @@ export function sourcesPanel({ onChange } = {}) {
     status, render, counts,
     removed: () => { status.textContent = `${source.name} deleted.`; render(); changed(); },
   });
-  const rowsFor = () => (view.browse ? matching() : config.sources.filter(isOn));
+  const rowsFor = () => (view.browse ? matching() : listed().filter(isOn));
+  const step = () => (view.browse ? PAGE : SUMMARY_PAGE);
   function render() {
     if (!config.sources) {
       list.replaceChildren(el('li', { className: 'items-empty', textContent: problem(config.errors.sources, 'the source list') }));
-      for (const node of [add, tools, summaryHead, summaryBar, progress, listNote, more]) node.hidden = true;
+      for (const node of [add, searchCards, tools, summaryHead, summaryBar, progress, listNote, more]) node.hidden = true;
       return;
     }
+    const found = config.sources.filter((s) => s.kind === 'search');
+    // Rebuilt only when the data changes, so half-typed keywords survive filtering the list.
+    fill(searchCards, found.map((s) => [s.id, s.target, s.enabled, s.searchAvailable, s.searchReason]),
+      () => found.map((s) => searchCard(s, { status, discover: () => discover() })));
     tools.hidden = !view.browse;
     summaryHead.hidden = summaryBar.hidden = view.browse;
-    const kinds = new Set(config.sources.map((s) => s.kind));
+    const kinds = new Set(listed().map((s) => s.kind));
     const held = chips.contains(document.activeElement) ? document.activeElement.dataset.kind : null;
     chips.replaceChildren(...FILTERS.filter(([k]) => k !== 'url' || kinds.has(k)).map(([k, label]) => {
       const chip = el('button', { type: 'button', className: 'pill pill-sm' }, label,
-        el('span', { className: 'n', textContent: String(config.sources.filter((s) => k === 'all' || s.kind === k).length) }));
+        el('span', { className: 'n', textContent: String(listed().filter((s) => k === 'all' || s.kind === k).length) }));
       chip.dataset.kind = k;
       chip.setAttribute('aria-pressed', String(view.kind === k));
       chip.onclick = () => { view.kind = k; refilter(); };
@@ -144,14 +163,14 @@ export function sourcesPanel({ onChange } = {}) {
     list.replaceChildren(...shown.map(row));
     list.hidden = !shown.length;
     listNote.hidden = Boolean(all.length);
-    listNote.textContent = !config.sources.length ? 'No sources yet. Add a company’s Greenhouse, Lever or Ashby board, or a single job link.'
+    listNote.textContent = !listed().length ? 'No sources yet. Add a company’s Greenhouse, Lever or Ashby board, or a single job link.'
       : view.browse ? 'No sources match. Try another name or clear the filters.' : 'Nothing is turned on. Browse the boards and switch on the ones you want.';
     const left = all.length - shown.length;
     more.hidden = left <= 0;
     more.textContent = `Show ${Math.min(PAGE, left)} more (${left} left)`;
     counts();
   }
-  const refilter = () => { view.limit = PAGE; render(); };
+  const refilter = () => { view.limit = step(); render(); };
 
   more.onclick = () => {
     const from = view.limit;
@@ -214,6 +233,59 @@ export function sourcesPanel({ onChange } = {}) {
   };
   render();
   return section;
+}
+
+/** The web-search source: its keywords, whether it works, and the way into a search. */
+function searchCard(source, { status, discover: open }) {
+  const input = el('input', { className: 'input', type: 'text', value: source.target, maxLength: 120, autocomplete: 'off', spellcheck: false });
+  const keywords = field('Keywords', input, { hint: 'What to search the web for. Saved when you leave the field.' });
+  const state = el('p', { className: 'websearch-state' });
+  const down = source.searchAvailable === false;
+  state.dataset.bad = String(down);
+  state.textContent = source.enabled === false ? 'Turned off: runs and schedules skip it.'
+    : down ? `${searchReason(source)} Change the keywords to try again.` : 'Available';
+  const save = async () => {
+    const target = input.value.trim();
+    keywords.setError(target ? null : 'Enter what to search for.');
+    if (!target) return false;
+    if (target === source.target) return true;
+    try {
+      const saved = (await put(source.id, { target })) ?? { target };
+      forgetPostings(source.id);
+      store(source.id, { searchAvailable: true, searchReason: undefined, ...saved });
+      source.target = target;
+      status.textContent = 'Search keywords saved.';
+      sourcesChanged();
+      return true;
+    } catch (error) {
+      keywords.setError(problem(error, 'source changes'));
+      return false;
+    }
+  };
+  let saving = null;
+  const commit = () => { saving ??= save().finally(() => { saving = null; }); return saving; };
+  input.onchange = commit;
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } };
+  const go = el('button', { type: 'button', className: 'btn btn-primary' }, icon(ICONS.search, 13), 'Discover now');
+  go.onclick = async () => { if (await commit()) open(); };
+  const toggle = switchButton('Use web search', source.enabled !== false, async (on) => {
+    toggle.setAttribute('aria-checked', String(on));
+    try {
+      store(source.id, (await put(source.id, { enabled: on })) ?? { enabled: on });
+      status.textContent = `Web search turned ${on ? 'on' : 'off'}.`;
+      sourcesChanged();
+    } catch (error) {
+      toggle.setAttribute('aria-checked', String(!on));
+      status.textContent = `Web search wasn’t changed. ${problem(error, 'source changes')}`;
+    }
+  });
+  const titleId = uid('websearch');
+  return el('section', { className: 'discover websearch', ariaLabelledby: titleId },
+    el('div', { className: 'websearch-head' },
+      el('h3', { id: titleId }, icon(ICONS.search, 15), 'Web search'), toggle),
+    el('p', { className: 'discover-lead', textContent: 'Finds postings on Greenhouse, Lever and Ashby across the web.' }),
+    el('div', { className: 'discover-bar' }, keywords, go),
+    state);
 }
 
 /** One line: name, kind, overflow menu, switch. */
