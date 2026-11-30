@@ -8,6 +8,7 @@ type Outcome = Exclude<RunStatus, "running">;
 export const exitCodes: Record<Outcome, number> = {
   submitted: 0,
   handoff_ready: 0,
+  skipped: 0,
   failed: 1,
   halted_anomaly: 2,
   killed: 3,
@@ -78,8 +79,8 @@ export async function runSource({
     const events = await registry.trace.readRun(runId);
     const last = events.filter((event): event is Extract<TraceEvent, { type: "RUN_STATUS" }> =>
       event.type === "RUN_STATUS").at(-1);
-    if (last?.status === "killed" || last?.status === "halted_anomaly") {
-      log(`  ${last.status}`);
+    if (last?.status === "killed" || last?.status === "halted_anomaly" || last?.status === "skipped") {
+      log(`  ${last.status}${last.error ? " · " + last.error : ""}`);
       return last.status;
     }
     if (signal.aborted) {

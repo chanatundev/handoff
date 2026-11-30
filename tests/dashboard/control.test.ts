@@ -207,6 +207,44 @@ test("lists disabled official boards, validates source targets, filters postings
   await http.get("/api/sources/acme-labs/postings").expect(404);
 });
 
+test("skips unmatched boards before enqueue and honors explicit posting IDs", async () => {
+  const { http, token, trace, run } = await setup({ fetch: async url => {
+    const text = String(url).includes("palantir") ? "Staff Accountant" : "Early Career Engineer";
+    const absoluteUrl = "https://job-boards.greenhouse.io/datadog/jobs/1";
+    return Response.json(String(url).includes("palantir")
+      ? [{ id: "1", text, hostedUrl: "https://jobs.lever.co/palantir/1", applyUrl: "https://jobs.lever.co/palantir/1/apply" }]
+      : { jobs: [{ id: 1, title: text, absolute_url: absoluteUrl }] });
+  } });
+  const auth = { "X-Handoff-Token": token };
+  const { body } = await http.post("/api/jobs").set(auth).send({ sources: ["palantir", "datadog"] }).expect(202);
+  expect(body.skipped).toEqual([{ source: "palantir", reason: "No matching postings" }]);
+  expect(body.jobs.map((job: { source: string }) => job.source)).toEqual(["datadog"]);
+  expect(await trace.listRuns()).toEqual([body.jobs[0].runId]);
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+
+  const explicit = await http.post("/api/jobs").set(auth)
+    .send({ sources: ["palantir"], postings: { palantir: ["1"] } }).expect(202);
+  expect(explicit.body.jobs.map((job: { source: string }) => job.source)).toEqual(["palantir"]);
+  expect(explicit.body.skipped).toEqual([]);
+});
+
+test("kill all cancels a batch still checking its board feeds", async () => {
+  const boardFetch = vi.fn<typeof fetch>(async (_url, options) => {
+    const signal = options?.signal;
+    if (!signal) throw new Error("Expected a cancellation signal");
+    return new Promise<Response>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const { http, token, run } = await setup({ fetch: boardFetch });
+  const auth = { "X-Handoff-Token": token };
+  const enqueuing = http.post("/api/jobs").set(auth).send({ sources: ["palantir"] }).expect(202).then(result => result.body);
+  await vi.waitFor(() => expect(boardFetch).toHaveBeenCalledTimes(1));
+  await http.post("/api/kill").set(auth).send({}).expect(204);
+  expect(await enqueuing).toEqual({ jobs: [], skipped: [{ source: "palantir", reason: "Enqueue cancelled" }] });
+  expect(run).not.toHaveBeenCalled();
+});
+
 test("manages answers independently and restores the sample profile and résumé", async () => {
   const { http, token } = await setup();
   const auth = { "X-Handoff-Token": token };
@@ -361,7 +399,18 @@ test("rejects a running original and kills a queued approval before execution", 
   });
   await http.post("/api/submit").set(auth).send({ runIds: ["ready", "unknown"] }).expect(400);
   await http.post("/api/submit").set(auth).send({ runIds: ["ready", "ready"] }).expect(400);
-  const { body: approval } = await http.post("/api/submit").set(auth).send({ runIds: ["ready"] }).expect(202);
+  const approve = () => http.post("/api/submit").set(auth).send({ runIds: ["ready"] });
+  await approve().expect(409, { error: "This run has no recorded application values. Please re-run this application first." });
+  const readReplays = vi.spyOn(trace, "readReplays").mockReturnValue([
+    { opportunity: {} as never, application: true, isSample: true, requests: [], forms: [], fields: [] },
+  ]);
+  await approve().expect(409);
+  expect((await http.get("/api/jobs")).body).toHaveLength(2);
+  readReplays.mockReturnValue([{
+    opportunity: {} as never, application: true, isSample: true, requests: [], forms: [],
+    fields: [{ url: "https://example.com", field: { selector: "#name", type: "text" }, value: "Avery Example" }],
+  }]);
+  const { body: approval } = await approve().expect(202);
   expect(approval.jobs[0]).toMatchObject({ state: "queued", trigger: "approval", approvalOf: "ready" });
   await http.post("/api/kill").set(auth).send({ runId: approval.jobs[0].runId }).expect(204);
   await http.post("/api/kill").set(auth).send({}).expect(204);

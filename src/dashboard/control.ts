@@ -5,11 +5,11 @@ import multer from "multer";
 import { z } from "zod";
 import { runApproval } from "../tools/approve.js";
 import { runSource } from "../runner.js";
-import { stages } from "../llm/stages.js";
+import { stages, type StageModels } from "../llm/stages.js";
 import { createToolRegistry } from "../tools/index.js";
 import type { TraceWriter } from "../types.js";
 import { createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
-import { createSearchPostings, fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget, type Posting } from "./sources.js";
+import { createSearchPostings, fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget, type BoardPosting, type Posting } from "./sources.js";
 import { extractProfile, extractionInput, extractionTasks } from "./extraction.js";
 import { createLlmClient } from "../llm/index.js";
 import { answerInput, backends, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
@@ -35,7 +35,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   const store = settingsStore(dir);
   let settings = store.read();
   const profile = profileStore(dir);
-  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds }) => {
+  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings }) => {
     const { pii, ...options } = profile.forRun();
     const unredact = trace.setRunProfile?.(job.runId, options.profile, pii);
     try {
@@ -46,7 +46,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
       const source = sources.list().find(item => item.id === job.source && item.enabled);
       if (!source) throw new Error("Source is unavailable");
       const registry = createToolRegistry({
-        ...options, sources: [source], postingIds, request, search, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
+        ...options, sources: [source], postingIds, boardPostings, request, search, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
         saveAnswer: input => profile.saveAnswer(input, undefined, "ai"),
         useAnswer: profile.useAnswer,
       });
@@ -58,8 +58,51 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     }
   }));
 
+  let pendingEnqueues = new AbortController();
+  const lookup = (id: string) => sources.list().find(source => source.id === id);
+  async function queueSources(ids: string[], overrides: Partial<StageModels>,
+    trigger: "manual" | "schedule", postingIds?: Record<string, string[]>) {
+    const catalog = new Map(sources.list().map(source => [source.id, source]));
+    const boards = new Map<string, BoardPosting[]>();
+    const skipped: { source: string; reason: string }[] = [];
+    const pending = pendingEnqueues.signal;
+    const deadline = AbortSignal.any([pending, AbortSignal.timeout(5_000)]);
+    for (let offset = 0; offset < ids.length && !deadline.aborted; offset += 12) {
+      await Promise.all(ids.slice(offset, offset + 12).map(async id => {
+        const source = catalog.get(id);
+        if (!source?.enabled || !isBoard(source) || postingIds?.[id]) return;
+        try {
+          boards.set(id, filteredPostings(source, await fetchPostings(source, request, deadline)));
+        } catch {
+          // The job will retry discovery and record the error if the feed is still unavailable.
+        }
+      }));
+    }
+    if (pending.aborted) {
+      return { jobs: [], skipped: ids.map(source => ({ source, reason: "Enqueue cancelled" })) };
+    }
+    const latest = new Map(sources.list().map(source => [source.id, source]));
+    const selected = ids.filter(id => {
+      const current = latest.get(id);
+      if (!current?.enabled) {
+        skipped.push({ source: id, reason: "Source is unavailable" });
+        return false;
+      }
+      const original = catalog.get(id);
+      if (current.target !== original?.target || JSON.stringify(current.keywords) !== JSON.stringify(original.keywords)) {
+        boards.delete(id);
+      }
+      if (boards.get(id)?.length !== 0) return true;
+      skipped.push({ source: id, reason: "No matching postings" });
+      return false;
+    });
+    return { jobs: manager.enqueue(selected, overrides, trigger, postingIds, boards), skipped };
+  }
   const scheduler = createScheduler(() => settings, ids => {
-    manager.enqueue(sources.list().filter(source => source.enabled && (!ids.length || ids.includes(source.id))).map(source => source.id), {}, "schedule");
+    const selected = sources.list().filter(source => source.enabled && (!ids.length || ids.includes(source.id)));
+    void queueSources(selected.map(source => source.id), {}, "schedule").then(({ skipped }) => {
+      if (skipped.length) console.log("Skipped scheduled sources:", skipped);
+    }).catch(error => console.error("Could not queue scheduled sources:", error));
   });
   const token = randomUUID();
   const router = express.Router();
@@ -79,7 +122,6 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     manager.pump();
     res.json(settings);
   });
-  const lookup = (id: string) => sources.list().find(source => source.id === id);
   router.get("/sources", (_req, res) => res.json(sources.list().map(search.status)));
   router.post("/sources", express.json(), async (req, res) => {
     const parsed = sourceInput.safeParse(req.body);
@@ -123,7 +165,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     }
   });
   router.get("/jobs", async (_req, res) => res.json(await manager.list()));
-  router.post("/jobs", express.json(), (req, res) => {
+  router.post("/jobs", express.json(), async (req, res) => {
     const parsed = jobsInput.safeParse(req.body);
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
     const selected = [...new Set(parsed.data.sources)];
@@ -132,7 +174,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     if (postingIds && Object.keys(postingIds).some(id => !selected.includes(id))) {
       return res.status(400).json(invalid("Posting selections must belong to selected sources"));
     }
-    res.status(202).json({ jobs: manager.enqueue(selected, parsed.data.stages ?? {}, "manual", postingIds) });
+    res.status(202).json(await queueSources(selected, parsed.data.stages ?? {}, "manual", postingIds));
   });
   router.post("/submit", express.json(), async (req, res) => {
     const parsed = approvalInput.safeParse(req.body);
@@ -140,6 +182,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     const ids = [...new Set(parsed.data.runIds)];
     if (ids.length !== parsed.data.runIds.length) return res.status(400).json(invalid("Duplicate run ids"));
     const result = await manager.approve(ids);
+    if (result.conflict) return res.status(409).json({ error: result.conflict });
     if (result.error) return res.status(400).json(invalid(result.error));
     res.status(202).json({ jobs: result.jobs });
   });
@@ -147,6 +190,10 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   router.post("/kill", express.json(), async (req, res) => {
     const parsed = killInput.safeParse(req.body ?? {});
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    if (parsed.data.runId === undefined) {
+      pendingEnqueues.abort();
+      pendingEnqueues = new AbortController();
+    }
     if (await manager.kill(parsed.data.runId)) return res.sendStatus(204);
     res.status(404).json({ error: "job not found" });
   });
@@ -232,6 +279,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     },
     async close() {
       scheduler.stop();
+      pendingEnqueues.abort();
       await Promise.all([manager.close(), extracts.close()]);
     },
   };

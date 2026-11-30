@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { createSearchPostings, fetchPostings, filteredPostings, type BoardPosting, type SearchPosting, type Source } from "../dashboard/sources.js";
-import { createBrowserWorker, OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
+import { createBrowserWorker, OffDomainNavigationError, PortalResponseError, UntrustedNavigationError } from "../browser/worker.js";
 import type { BrowserRequestAudit } from "../browser/worker.js";
 import { config } from "../config.js";
 import { CostTracker, createLlmClient, wrapUntrusted } from "../llm/index.js";
@@ -63,6 +63,7 @@ export interface ToolRegistryOptions {
   draftContext?: { links: Record<string, string>; experiences: readonly object[] };
   sources?: readonly ({ id: string; url: string; allowedGets?: string[]; searchResult?: unknown } | Source)[];
   postingIds?: string[];
+  boardPostings?: BoardPosting[];
   autoSubmit?: boolean;
   maxSubmissionsPerDay?: number;
   request?: typeof fetch;
@@ -104,6 +105,7 @@ interface RunSession {
   worker?: Promise<BrowserWorker>;
   browserController?: AbortController;
   candidates?: Array<BoardPosting | SearchPosting>;
+  postingStepOffset: number;
   posting?: BoardPosting;
   application?: boolean;
   submission?: SubmissionContext;
@@ -142,7 +144,7 @@ export function createToolRegistry({
   profile: runProfile,
   smoke = false,
   llmBackend,
-  smokeFixturesDir, stages, attachment, draftContext, postingIds, autoSubmit = false, maxSubmissionsPerDay = 5, request = fetch, onSnapshotHtml, saveAnswer, useAnswer,
+  smokeFixturesDir, stages, attachment, draftContext, postingIds, boardPostings, autoSubmit = false, maxSubmissionsPerDay = 5, request = fetch, onSnapshotHtml, saveAnswer, useAnswer,
   search = createSearchPostings(request),
   sources = [
     { id: "triangle-youth-ai", url: config.portal1Url },
@@ -182,10 +184,10 @@ export function createToolRegistry({
       });
       for (const stage of stageNames) clients[stage] = legacy;
     }
-    const gate = createGate(() => ({ profile, stepCap, spendCapUsd, autoSubmit, submission: session.submission, spentUsd: costTracker.spentUsd }),
+    const gate = createGate(() => ({ profile, stepCap: stepCap + session.postingStepOffset, spendCapUsd, autoSubmit, submission: session.submission, spentUsd: costTracker.spentUsd }),
       trace, () => session.routes);
     const session: RunSession = {
-      controller: new AbortController(), gate, clients, costTracker, queue: Promise.resolve(), closed: false, status: "running", cards: [],
+      controller: new AbortController(), gate, clients, costTracker, queue: Promise.resolve(), closed: false, status: "running", cards: [], postingStepOffset: 0,
     };
     sessions.set(runId, session);
     return session;
@@ -246,7 +248,7 @@ export function createToolRegistry({
       const signal = name === "track_status" ? undefined : session.controller.signal;
       try {
         const result = await session.gate.dispatch(call, async (active) => {
-          if (name !== "track_status" && (session.closed || session.status === "killed" || session.status === "failed")) {
+          if (name !== "track_status" && (session.closed || ["killed", "failed", "skipped"].includes(session.status))) {
             throw new Error(`Run is ${session.closed ? "closed" : session.status}.`);
           }
           switch (name) {
@@ -260,7 +262,7 @@ export function createToolRegistry({
               if (sourceConfig && !session.candidates) {
                 const all: Array<BoardPosting | SearchPosting> = sourceConfig.kind === "search"
                   ? await search.list(sourceConfig, active)
-                  : await fetchPostings(sourceConfig, request, active);
+                  : boardPostings ?? await fetchPostings(sourceConfig, request, active);
                 const filtered = filteredPostings(sourceConfig, all).slice(0, 50);
                 if (postingIds) {
                   session.candidates = [...new Set(postingIds)].map(id => {
@@ -285,7 +287,11 @@ export function createToolRegistry({
                 } else {
                   session.candidates = filtered.slice(0, 3);
                 }
-                if (!session.candidates.length) throw new Error("No matching postings");
+                if (!session.candidates.length) {
+                  const reason = filtered.length ? "No postings selected by ranking" : "No matching postings";
+                  await setStatus(session, context, "skipped", undefined, reason);
+                  throw new Error(reason);
+                }
               }
               const candidate = session.candidates?.shift();
               const discovered = candidate && "boardToken" in candidate ? candidate : undefined;
@@ -332,7 +338,24 @@ export function createToolRegistry({
                   tool: "open", type: "STEP", observation: { url, retry: 1 }, error,
                 }),
               }));
-              await worker.open(startUrl, browserSignal);
+              let usedJobPage = false;
+              try {
+                await worker.open(startUrl, browserSignal);
+              } catch (error) {
+                if (sourceConfig?.kind !== "ashby" && discovered?.kind !== "ashby") throw error;
+                if (!(error instanceof PortalResponseError) || !posting || posting.url === startUrl) throw error;
+                await record(context, { type: "STEP", tool: "open", step,
+                  observation: { url: posting.url, fallback: "ashby_job_url" }, error: error.message });
+                try {
+                  await worker.open(posting.url, browserSignal);
+                  usedJobPage = true;
+                } catch (fallbackError) {
+                  browserSignal.throwIfAborted();
+                  const reason = `Ashby application and job page could not be opened. ${error.message}. Fallback: ${String(fallbackError)}`;
+                  await setStatus(session, context, "halted_anomaly", undefined, reason);
+                  throw new Error(reason);
+                }
+              }
               const snapshot = await worker.snapshot(browserSignal);
               const searchResult = "searchResult" in source ? source.searchResult : undefined;
               if (searchResult !== undefined) {
@@ -353,7 +376,7 @@ export function createToolRegistry({
                     const response = application && posting && (stages?.find.backend === "smoke" || smoke)
                       ? { json: {
                         title: posting.title, organizer: organizer ?? sourceConfig.name, url: page.url,
-                        form_url: sourceConfig.kind !== "url" || page.fields.some(field => field.type === "email" || /email/i.test([field.name, field.id, field.label].join(" ")))
+                        form_url: (sourceConfig.kind !== "url" && !usedJobPage) || page.fields.some(field => field.type === "email" || /email/i.test([field.name, field.id, field.label].join(" ")))
                           ? page.url : page.links.find(link => /^apply(?: now| for this job)?$/i.test(link.text))?.href ?? null,
                         deadline: null, fee_usd: "unknown", minors_allowed: "unknown",
                         parent_consent_required: "unknown", eligibility: "unsure", reasons: [], anomalies: [],
@@ -362,7 +385,11 @@ export function createToolRegistry({
                     if (application && posting && sourceConfig.kind !== "url") {
                       response.json.title = posting.title;
                       response.json.organizer = organizer ?? sourceConfig.name;
-                      response.json.form_url = page.url;
+                      if (!usedJobPage) response.json.form_url = page.url;
+                      else if (response.json.form_url === startUrl ||
+                        (response.json.form_url === page.url && !page.fields.some(field => field.type === "email"))) {
+                        response.json.form_url = null;
+                      }
                     }
                     await record(context, {
                       type: "STEP", tool: extractCall.tool, step: extractCall.step,
@@ -613,6 +640,9 @@ export function createToolRegistry({
     if (!session?.candidates?.length || session.status !== "running" || !session.handoff?.card) return false;
     const { additional_applications: _, ...card } = session.handoff.card;
     session.cards.push(card);
+    // Trace indexes remain monotonic, while each application gets the same bounded budget.
+    session.postingStepOffset = (await trace.readRun(runId))
+      .reduce((next, event) => Math.max(next, (event.step ?? -1) + 1), 0);
     await (await session.worker)?.kill();
     session.worker = undefined;
     session.opportunity = undefined;

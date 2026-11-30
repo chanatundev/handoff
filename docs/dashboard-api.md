@@ -93,14 +93,21 @@ interface Profile {
 | PUT | `/api/settings` | `Settings` (full replace) | `Settings` |
 | GET | `/api/sources` | – | `Source[]` |
 | GET | `/api/jobs` | – | `Job[]` newest first (this server's lifetime plus finished runs from the trace store, max 100) |
-| POST | `/api/jobs` | `{ sources: string[]; stages?: Partial<Record<Stage, StageModel>> }` | 202 `{ jobs: Job[] }` (one per source; queued beyond `maxConcurrentRuns`) |
+| POST | `/api/jobs` | `{ sources: string[]; stages?: Partial<Record<Stage, StageModel>>; postings?: Record<string, string[]> }` | 202 `{ jobs: Job[], skipped: { source: string; reason: string }[] }` (eligible sources are queued beyond `maxConcurrentRuns`) |
 | GET | `/api/schedule` | – | `{ enabled: boolean; intervalMinutes: number; nextRunAt: string \| null; lastRunAt: string \| null }` |
-| POST | `/api/kill` | `{ runId?: string }` | existing behaviour; with no runId kills all running jobs and clears the queue |
+| POST | `/api/kill` | `{ runId?: string }` | existing behaviour; with no runId kills all running jobs, clears the queue, and cancels pending board checks |
 | GET | `/api/profile` | – | `Profile` |
 | PUT | `/api/profile` | `Profile` minus `documents` | `Profile` |
 | POST | `/api/profile/documents` | multipart: `file` (pdf, docx, png, jpg; ≤ 10 MB), `kind` | 201 `ProfileDocument` |
 | DELETE | `/api/profile/documents/:id` | – | 204 |
 | GET | `/api/profile/documents/:id` | – | the file (`Content-Disposition: attachment`) |
+
+Before enqueue, the runner checks board feeds for keyword matches. Boards with
+zero matches appear in the `skipped` response array. Scheduled runs log these
+skips. Explicit posting selections bypass keyword filtering. Feeds unavailable
+during preflight are retried during discovery. Direct runs and jobs that finish
+discovery without a selected posting end with terminal status `skipped` and
+exit code 0. `GET /api/jobs` retains its array shape and existing job fields.
 
 Existing endpoints stay as they are: `GET /api/runs`, `GET /api/runs/:id/card`,
 `GET /api/runs/:id/events` (SSE), `/traces/<runId>/step-n.png`.
@@ -141,7 +148,7 @@ Supersedes v3 where they conflict. Product decisions from the owner:
 ## Types (changes)
 
 ```ts
-type RunStatus = "submitted" | "handoff_ready" | "halted_anomaly" | "killed" | "failed";
+type RunStatus = "submitted" | "handoff_ready" | "halted_anomaly" | "killed" | "failed" | "skipped";
 
 interface Settings {           // v3 fields plus:
   autoSubmit: boolean;         // default true
@@ -248,6 +255,10 @@ with one click per application, or "Submit all ready" for several.
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | POST | `/api/submit` | `{ runIds: string[] }` (1..50, each must be a finished `handoff_ready` run) | 202 `{ jobs: Job[] }` — one submit job per run, `trigger: "approval"`, queued like other jobs |
+
+If any requested run has no recorded replay values, the entire request returns
+HTTP 409 with `{ error: "This run has no recorded application values. Please re-run this application first." }`.
+It queues no submit jobs.
 
 A submit job re-opens the application in a fresh browser context, re-fills it
 from the values recorded in the original run's trace (no model calls unless a

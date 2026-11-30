@@ -92,7 +92,7 @@ const lever = z.array(z.object({
 }));
 const ashby = z.object({ jobs: z.array(z.object({
   id: identifier.optional(), title: z.string(), location: z.string().nullish(), jobUrl: url,
-  applyUrl: url, publishedAt: z.string().nullish(), descriptionPlain: z.string().optional(), isListed: z.boolean().optional(),
+  publishedAt: z.string().nullish(), descriptionPlain: z.string().optional(), isListed: z.boolean().optional(),
 })) });
 
 export interface Posting {
@@ -192,17 +192,37 @@ export async function fetchPostings(source: Source, request: typeof fetch = fetc
       id: job.id, title: job.text, location: job.categories?.location ?? "", url: job.hostedUrl,
       applicationUrl: job.applyUrl, updatedAt: null, description: job.descriptionPlain,
     }));
-    case "ashby": return ashby.parse(data).jobs.filter(job => job.isListed !== false).map(job => ({
-      id: job.id ?? new URL(job.jobUrl).pathname.split("/").filter(Boolean).at(-1)!,
-      title: job.title, location: job.location ?? "", url: job.jobUrl, applicationUrl: job.applyUrl,
-      updatedAt: job.publishedAt ?? null, description: job.descriptionPlain,
-    }));
+    case "ashby": return ashby.parse(data).jobs.filter(job => job.isListed !== false).map(job => {
+      const [, postingId] = new URL(job.jobUrl).pathname.split("/").filter(Boolean);
+      if (!postingId) throw new Error("Ashby job URL has no posting ID");
+      return {
+        id: job.id ?? decodeURIComponent(postingId), title: job.title, location: job.location ?? "", url: job.jobUrl,
+        applicationUrl: `https://jobs.ashbyhq.com/${token}/${encodeURIComponent(decodeURIComponent(postingId))}/application`,
+        updatedAt: job.publishedAt ?? null, description: job.descriptionPlain,
+      };
+    });
   }
 }
 
 export function filteredPostings<T extends Posting>(source: Source, postings: T[]) {
   if (!source.keywords.length || !(isBoard(source) || source.kind === "search")) return postings;
-  const keywords = source.keywords.map(keyword => keyword.toLowerCase());
-  return postings.map(posting => ({ posting, rank: keywords.findIndex(keyword => posting.title.toLowerCase().includes(keyword)) }))
+  const keywords = source.keywords.map(keyword => {
+    const normalized = keyword.toLowerCase().replace(/[\s-]+/g, " ");
+    let pattern: string;
+    switch (normalized) {
+      case "intern":
+      case "internship":
+        pattern = "intern(?:s|ships?)?";
+        break;
+      case "new grad":
+      case "new graduate":
+        pattern = "(?:(?:new|university|college)[ -]+grad(?:uate)?s?|early[ -]+career)";
+        break;
+      default:
+        pattern = normalized.split(" ").map(word => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[ -]+");
+    }
+    return new RegExp(`(?<![\\p{L}\\p{N}])(?:${pattern})(?![\\p{L}\\p{N}])`, "iu");
+  });
+  return postings.map(posting => ({ posting, rank: keywords.findIndex(keyword => keyword.test(posting.title)) }))
     .filter(item => item.rank >= 0).sort((a, b) => a.rank - b.rank).map(item => item.posting);
 }

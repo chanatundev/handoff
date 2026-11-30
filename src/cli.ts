@@ -277,7 +277,9 @@ cli.command("submit <runIds...>").description("Approve one or more finished appl
     });
     if (!response.ok) {
       const failure = await response.json().catch(() => null);
-      throw new Error(typeof failure?.details === "string" ? failure.details : `Approval rejected (HTTP ${response.status}).`);
+      if (typeof failure?.details === "string") throw new Error(failure.details);
+      if (response.status === 409 && typeof failure?.error === "string") throw new Error(failure.error);
+      throw new Error(`Approval rejected (HTTP ${response.status}).`);
     }
     const { jobs } = await response.json() as { jobs: import("./dashboard/jobs.js").Job[] };
     for (const job of jobs) console.log(`Approval ${job.runId} · ${job.approvalOf}`);

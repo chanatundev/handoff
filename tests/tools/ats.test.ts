@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import supertest from "supertest";
 import { startDashboard } from "../../src/dashboard/server.js";
 import { profileStore } from "../../src/dashboard/stores.js";
+import * as browser from "../../src/browser/worker.js";
 import * as llm from "../../src/llm/index.js";
 import { uniformStages } from "../../src/llm/stages.js";
 import { runSource } from "../../src/runner.js";
@@ -102,7 +103,7 @@ test("saves a specific drafted answer, counts use, and reports a daily-cap denia
   }));
 }, 15_000);
 
-test("runs up to three board postings in keyword order with one source-ledger entry", async () => {
+test("keeps the step cap per posting with one source-ledger entry", async () => {
   const visited: string[] = [];
   server = createServer((req, res) => {
     visited.push(req.url!);
@@ -118,7 +119,7 @@ test("runs up to three board postings in keyword order with one source-ledger en
   dir = mkdtempSync(join(tmpdir(), "handoff-rank-"));
   const trace = new TraceStore({ dir });
   const registry = createToolRegistry({
-    ...profileStore(dir).forRun(), trace, screenshotDir: dir, request, stepCap: 60, autoSubmit: false, stages,
+    ...profileStore(dir).forRun(), trace, screenshotDir: dir, request, stepCap: 12, autoSubmit: false, stages,
     sources: [{ id: "example", kind: "lever", name: "Example Company", target: "example",
       url, enabled: true, builtin: false, keywords: ["intern", "new grad", "software"] }],
   });
@@ -126,7 +127,9 @@ test("runs up to three board postings in keyword order with one source-ledger en
   expect(status, JSON.stringify((await trace.readRun("rank")).filter(event => event.error))).toBe("handoff_ready");
   expect(request).toHaveBeenCalledTimes(1);
   expect(visited.filter(path => path.endsWith("/apply"))).toEqual(["/1/apply", "/2/apply", "/3/apply"]);
-  const statuses = (await trace.readRun("rank")).filter(event => event.type === "RUN_STATUS");
+  const events = await trace.readRun("rank");
+  expect(Math.max(...events.map(event => event.step ?? -1))).toBeGreaterThan(12);
+  const statuses = events.filter(event => event.type === "RUN_STATUS");
   expect(statuses.map(event => event.status)).toEqual(["running", "handoff_ready"]);
   expect(statuses.at(-1)?.card?.additional_applications?.map(card => card.opportunity.title)).toEqual(names.slice(1, 3));
 }, 14_000);
@@ -194,3 +197,51 @@ test("resolves selected search postings through the ATS adapter and checks fetch
   expect(visited).toContain("/selected/apply");
   expect(request.mock.calls.filter(([input]) => String(input).includes("/v1/search"))).toHaveLength(4);
 }, 15_000);
+
+
+test.each([false, true])("tries the Ashby job page after apply returns 404 (job page missing: %s)", async missing => {
+  const jobUrl = "https://jobs.ashbyhq.com/acme/posting-id";
+  const applyUrl = jobUrl + "/application";
+  const open = vi.fn(async (url: string) => {
+    if (url === applyUrl || missing) throw new browser.PortalResponseError(404, url);
+  });
+  const snapshot = vi.fn(async () => ({
+    url: jobUrl, text: "Software Engineer", hiddenText: "", ariaLabels: [], fields: [], links: [],
+  }));
+  vi.spyOn(browser, "createBrowserWorker").mockResolvedValue({
+    open, snapshot, screenshot: async () => "job.png", kill: async () => {},
+  } as unknown as Awaited<ReturnType<typeof browser.createBrowserWorker>>);
+  dir = mkdtempSync(join(tmpdir(), "handoff-ashby-"));
+  const trace = new TraceStore({ dir });
+  const registry = createToolRegistry({
+    ...profileStore(dir).forRun(), trace, stages,
+    request: async () => Response.json({ jobs: [{ title: "Software Engineer", jobUrl, applyUrl: jobUrl + "/stale" }] }),
+    sources: [{ id: "acme", name: "Acme", kind: "ashby", target: "acme",
+      url: "https://jobs.ashbyhq.com/acme", enabled: true, builtin: false, keywords: ["software"] }],
+  });
+  const status = await runSource({ registry, runId: "ashby", sourceId: "acme", signal: AbortSignal.timeout(3000), log() {} });
+  expect(status).toBe("halted_anomaly");
+  expect(open.mock.calls.map(([url]) => url)).toEqual([applyUrl, jobUrl]);
+  expect(snapshot).toHaveBeenCalledTimes(missing ? 0 : 1);
+  if (missing) {
+    expect((await trace.readRun("ashby")).at(-1)?.error).toContain("Ashby application and job page could not be opened");
+  }
+});
+
+test("records a browser-free skip for direct runs with no posting match", async () => {
+  const create = vi.spyOn(browser, "createBrowserWorker");
+  dir = mkdtempSync(join(tmpdir(), "handoff-no-match-"));
+  const trace = new TraceStore({ dir });
+  const registry = createToolRegistry({
+    ...profileStore(dir).forRun(), trace, stages,
+    request: async () => Response.json([]),
+    sources: [{ id: "acme", name: "Acme", kind: "lever", target: "acme",
+      url: "https://jobs.lever.co/acme", enabled: true, builtin: false, keywords: ["intern"] }],
+  });
+  const status = await runSource({ registry, runId: "no-match", sourceId: "acme", signal: AbortSignal.timeout(3000), log() {} });
+  expect(status).toBe("skipped");
+  expect(create).not.toHaveBeenCalled();
+  expect(await trace.readRun("no-match")).toContainEqual(expect.objectContaining({
+    type: "RUN_STATUS", status: "skipped", error: "No matching postings",
+  }));
+});

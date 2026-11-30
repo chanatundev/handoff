@@ -1,7 +1,7 @@
 import { submittedBy } from "../trace/replay.js";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
-import { configuredSources } from "./sources.js";
+import { configuredSources, type BoardPosting } from "./sources.js";
 import { uniformStages, type jobTrigger, type StageModels } from "../llm/stages.js";
 import type { RunStatus, TraceWriter } from "../types.js";
 import type { Settings } from "./stores.js";
@@ -22,7 +22,7 @@ export interface Job {
   startedAt: string | null;
   finishedAt: string | null;
 }
-export type ExecuteJob = (job: Job, signal: AbortSignal, spendCapUsd: number, options: { postingIds?: string[]; autoSubmit: boolean; maxSubmissionsPerDay: number }) => Promise<Outcome>;
+export type ExecuteJob = (job: Job, signal: AbortSignal, spendCapUsd: number, options: { postingIds?: string[]; boardPostings?: BoardPosting[]; autoSubmit: boolean; maxSubmissionsPerDay: number }) => Promise<Outcome>;
 const isoNow = () => new Date().toISOString();
 const historyLimit = 100;
 const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null });
@@ -30,7 +30,7 @@ const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null
 export function createRunManager(trace: TraceWriter, settings: () => Settings, run: ExecuteJob) {
   const approvals = new Set<string>();
   const jobs = new Map<string, Job>();
-  const queue: { job: Job; spendCapUsd: number; autoSubmit: boolean; maxSubmissionsPerDay: number; postingIds?: string[] }[] = [];
+  const queue: { job: Job; spendCapUsd: number; autoSubmit: boolean; maxSubmissionsPerDay: number; postingIds?: string[]; boardPostings?: BoardPosting[] }[] = [];
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   let closed = false;
 
@@ -58,7 +58,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
     if (closed || !queue.length) return;
     const limit = settings().maxConcurrentRuns;
     while (queue.length && active.size < limit) {
-      const { job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds } = queue.shift()!;
+      const { job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings } = queue.shift()!;
       const controller = new AbortController();
       Object.assign(job, { state: "running", startedAt: isoNow() });
       const done = (async () => {
@@ -66,7 +66,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
         try {
           await recordStatus(job, "running");
           controller.signal.throwIfAborted();
-          outcome = await run(structuredClone(job), controller.signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds });
+          outcome = await run(structuredClone(job), controller.signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings });
           // The runner normally writes its own final status and handoff card.
           const last = (await trace.readRun(job.runId)).filter(event => event.type === "RUN_STATUS").at(-1);
           if (last?.status !== outcome) await recordStatus(job, outcome);
@@ -95,17 +95,17 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
     return id === undefined || running.length + cancelled.length > 0;
   }
 
-  function enqueue(items: { source: string; stages: StageModels; approvalOf?: string; postingIds?: string[] }[], trigger: Job["trigger"]) {
+  function enqueue(items: { source: string; stages: StageModels; approvalOf?: string; postingIds?: string[]; boardPostings?: BoardPosting[] }[], trigger: Job["trigger"]) {
     if (closed) return [];
     const { spendCapUsd, autoSubmit, maxSubmissionsPerDay } = settings();
-    const created = items.map(({ source, stages, approvalOf, postingIds }) => {
+    const created = items.map(({ source, stages, approvalOf, postingIds, boardPostings }) => {
       const job: Job = {
         runId: randomUUID(), source, trigger, stages, approvalOf,
         state: "queued", status: null, queuedAt: isoNow(), startedAt: null, finishedAt: null,
       };
       if (approvalOf) approvals.add(approvalOf);
       jobs.set(job.runId, job);
-      queue.push({ job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds });
+      queue.push({ job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings });
       return job;
     });
     pump();
@@ -118,9 +118,9 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
       closed = true;
       await kill();
     },
-    enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"], postings?: Record<string, string[]>) {
+    enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"], postings?: Record<string, string[]>, boards?: Map<string, BoardPosting[]>) {
       const stages = { ...settings().stages, ...overrides };
-      return enqueue(sources.map(source => ({ source, stages, postingIds: postings?.[source] })), trigger);
+      return enqueue(sources.map(source => ({ source, stages, postingIds: postings?.[source], boardPostings: boards?.get(source) })), trigger);
     },
     async approve(runIds: string[]) {
       const selected = [];
@@ -142,6 +142,12 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
       for (const id of runIds) {
         if (approvals.has(id)) return { error: `Run already queued for approval: ${id}` };
         if (trace.approvalAttempted?.(id)) return { error: `Submission already attempted for run: ${id}` };
+      }
+      for (const id of runIds) {
+        const replays = trace.readReplays?.(id) ?? [];
+        if (!replays.length || replays.some(replay => !replay.fields.length)) {
+          return { conflict: "This run has no recorded application values. Please re-run this application first." };
+        }
       }
       return { jobs: enqueue(selected, "approval") };
     },

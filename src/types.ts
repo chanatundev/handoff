@@ -106,7 +106,7 @@ export const PolicyDecision = z.strictObject({
 });
 export type PolicyDecision = z.infer<typeof PolicyDecision>;
 
-export const RunStatus = z.enum(["running", "submitted", "handoff_ready", "halted_anomaly", "killed", "failed"]);
+export const RunStatus = z.enum(["running", "submitted", "handoff_ready", "halted_anomaly", "killed", "failed", "skipped"]);
 export type RunStatus = z.infer<typeof RunStatus>;
 
 const CardFields = z.strictObject({
