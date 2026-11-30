@@ -11,19 +11,22 @@
   <script type="module" src="app.js"></script>
 </head>
 <body>
-  <header class="topbar">
+  <header class="signbar">
     <div class="brand">
       <strong>Handoff</strong>
       <select id="run-select" aria-label="Run"></select>
     </div>
     <div id="status" class="status" data-status="idle" role="status">
-      <span class="status-icon" aria-hidden="true">○</span>
-      <span class="status-text">Waiting for a run</span>
+      <span class="status-icon" aria-hidden="true"></span>
+      <div>
+        <p class="status-line"><span id="replay-tag" class="replay-tag" hidden>Replay</span><span class="status-text">Waiting for a run</span></p>
+        <p id="status-sub" class="status-sub"></p>
+      </div>
     </div>
     <dl class="stats">
-      <div><dt>LLM cost</dt><dd id="cost">$0.0000</dd></div>
+      <div><dt>Model cost</dt><dd id="cost">$0.0000</dd></div>
       <div><dt>Tokens in / out</dt><dd id="tokens">0 / 0</dd></div>
-      <div><dt>Blocked</dt><dd id="blocked-count">0</dd></div>
+      <div id="blocked-stat"><dt>Blocked</dt><dd id="blocked-count">0</dd></div>
     </dl>
     <button id="kill" class="kill" type="button" disabled>
       <span class="kill-label">KILL SWITCH</span>
@@ -31,40 +34,62 @@
     </button>
   </header>
 
+  <!-- The line: the agent's track ends at the gate. Everything past it is the human's. -->
+  <nav aria-label="Run progress">
+    <ol id="route" class="route">
+      <li class="stop" data-phase="0"><i></i><span>Find</span></li>
+      <li class="stop" data-phase="1"><i></i><span>Eligibility</span></li>
+      <li class="stop" data-phase="2"><i></i><span>Fill the form</span></li>
+      <li class="stop gate" data-phase="3"><i></i><span>Gate</span></li>
+      <li class="stop you" data-phase="4"><i></i><span>Your turn</span></li>
+    </ol>
+  </nav>
+
+  <div id="replay-bar" class="replay-bar" hidden>
+    <button id="prev" class="btn" type="button">‹ Prev</button>
+    <button id="play" class="btn btn-primary" type="button">▶ Play</button>
+    <button id="next" class="btn" type="button">Next ›</button>
+    <div class="track">
+      <div id="ticks" class="ticks" aria-hidden="true"></div>
+      <input id="scrub" type="range" min="1" max="1" value="1" aria-label="Replay position">
+    </div>
+    <span id="position" class="mono"></span>
+  </div>
+
   <div id="banner" class="banner" role="alert" hidden></div>
 
   <main class="layout">
-    <section class="panel timeline-panel" aria-labelledby="timeline-title">
+    <section class="panel" aria-labelledby="timeline-title">
       <div class="panel-head">
-        <h2 id="timeline-title">Timeline</h2>
+        <h2 id="timeline-title">Audit log</h2>
         <span id="event-count" class="muted"></span>
-        <button id="replay-toggle" class="btn" type="button" hidden>Replay run</button>
-      </div>
-      <div id="replay-bar" class="replay-bar" hidden>
-        <button id="prev" class="btn" type="button">‹ Prev</button>
-        <button id="play" class="btn btn-primary" type="button">▶ Play</button>
-        <button id="next" class="btn" type="button">Next ›</button>
-        <input id="scrub" type="range" min="1" max="1" value="1" aria-label="Replay position">
-        <span id="position" class="mono"></span>
+        <button id="replay-toggle" class="btn push" type="button" hidden>Replay run</button>
       </div>
       <div id="timeline-scroll" class="scroll">
-        <p id="empty" class="empty">No events yet.</p>
+        <p id="empty" class="empty">No events yet. Start one with <code>npm run handoff -- run</code>.</p>
         <ol id="timeline" class="timeline"></ol>
       </div>
     </section>
 
-    <section class="panel view-panel" aria-label="Run output">
+    <section class="panel" aria-label="Run output">
       <div class="panel-head">
         <div class="tabs">
-          <button id="tab-shot" class="tab" type="button" aria-pressed="true">Latest screenshot</button>
+          <button id="tab-focus" class="tab" type="button" aria-pressed="false" hidden></button>
           <button id="tab-card" class="tab" type="button" aria-pressed="false" disabled>Handoff Card</button>
+          <button id="tab-shot" class="tab" type="button" aria-pressed="true">What the agent sees</button>
         </div>
-        <span id="shot-caption" class="muted mono"></span>
+        <span id="shot-caption" class="muted mono push"></span>
       </div>
       <div id="shot-view" class="shot-view">
-        <img id="shot" alt="Browser screenshot from the latest step" hidden>
+        <figure id="browser" class="browser" hidden>
+          <figcaption><i></i><i></i><i></i><span id="browser-url" class="mono"></span></figcaption>
+          <div class="viewport"><img id="shot" alt="Browser screenshot from the latest step"></div>
+        </figure>
         <div id="shot-empty" class="empty">No screenshot yet.</div>
+        <div id="gate-view" class="gate-view" hidden></div>
       </div>
+      <div id="evidence-view" class="scroll evidence-view" hidden></div>
+      <div id="killed-view" class="scroll killed-view" hidden></div>
       <div id="card-view" class="scroll card-view" hidden></div>
     </section>
   </main>
