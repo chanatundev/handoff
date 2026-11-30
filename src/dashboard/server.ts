@@ -31,16 +31,24 @@ export async function startDashboard(opts: {
   let url: string;
   if (agent) {
     app.use((req, res, next) => {
-      // DNS-rebinding guard: only loopback names on our own port.
-      const { port: ownPort } = new URL(url);
-      const allowedHosts = [`127.0.0.1:${ownPort}`, `localhost:${ownPort}`];
-      if (!allowedHosts.includes(req.get("Host") ?? "")) return res.status(403).json({ error: "forbidden" });
+      // DNS-rebinding guard: only loopback host names. Any port is fine, since
+      // SSH tunnels and port forwards often remap the local port.
+      const loopback = (value: string | undefined) => {
+        if (!value) return false;
+        try {
+          const { hostname } = new URL(value.includes("://") ? value : `http://${value}`);
+          return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]";
+        } catch {
+          return false;
+        }
+      };
+      if (!loopback(req.get("Host"))) return res.status(403).json({ error: "forbidden" });
       res.set("Cache-Control", "no-store");
       if (["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) {
         const origin = req.get("Origin");
         const cliKill = req.method === "POST" && req.path === "/api/kill" && origin === undefined &&
           req.get("X-Handoff-Control") === agent.token;
-        if ((origin !== undefined && !allowedHosts.some(h => origin === `http://${h}`)) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
+        if ((origin !== undefined && !(origin.startsWith("http://") && loopback(origin))) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
           return res.status(403).json({ error: "forbidden" });
         }
       }

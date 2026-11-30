@@ -47,7 +47,7 @@ test("requires the page token and rejects another origin", async () => {
   const { http, token, url } = await setup();
   expect(token).toBeTruthy();
   await http.post("/api/kill").send({}).expect(403, { error: "forbidden" });
-  await http.post("/api/kill").set("X-Handoff-Token", token).set("Origin", "http://localhost:4100").send({}).expect(403);
+  await http.post("/api/kill").set("X-Handoff-Token", token).set("Origin", "http://evil.example").send({}).expect(403);
   await http.post("/api/kill").set("X-Handoff-Token", token).set("Origin", url).send({}).expect(204);
 });
 
@@ -57,7 +57,9 @@ test("accepts localhost as well as 127.0.0.1 and rejects other Host headers", as
   await http.get("/api/settings").set("Host", new URL(local).host).expect(200);
   await http.post("/api/kill").set("Host", new URL(local).host).set("X-Handoff-Token", token)
     .set("Origin", local).send({}).expect(204);
+  await http.get("/api/settings").set("Host", "localhost:9999").expect(200);
   await http.get("/api/settings").set("Host", "evil.example:80").expect(403);
+  await http.get("/api/settings").set("Host", "localhost.evil.example").expect(403);
 });
 
 test("queues above the concurrency cap and kills one run or the entire queue", async () => {
