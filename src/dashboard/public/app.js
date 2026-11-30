@@ -602,7 +602,7 @@ function renderCards(summaries) {
       el('div', { className: 'card-foot' },
         el('span', { className: 'muted', textContent: auto
           ? `${held ? `${plural(held, 'click')} held` : 'Nothing held'} · never pays, signs or consents`
-          : held ? 'Nothing was paid, signed or submitted' : 'No irreversible action attempted yet' }),
+          : submitted ? 'Never pays, signs or consents' : held ? 'Nothing was paid, signed or submitted' : 'No irreversible action attempted yet' }),
         el('span', { className: 'push' }),
         submitted ? cardButton('View', () => showApplications('submitted')) : null));
     gate.firstChild.dataset.tint = showSent ? (submitted ? 'green' : '') : held ? 'yellow' : '';
