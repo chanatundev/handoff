@@ -8,6 +8,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import supertest from "supertest";
 import { startDashboard } from "../../src/dashboard/server.js";
 import { profileStore } from "../../src/dashboard/stores.js";
+import { fetchPostings } from "../../src/dashboard/sources.js";
 import * as llm from "../../src/llm/index.js";
 import { uniformStages } from "../../src/llm/stages.js";
 import { runSource } from "../../src/runner.js";
@@ -194,3 +195,16 @@ test("resolves selected search postings through the ATS adapter and checks fetch
   expect(visited).toContain("/selected/apply");
   expect(request.mock.calls.filter(([input]) => String(input).includes("/v1/search"))).toHaveLength(4);
 }, 15_000);
+
+test("includes Lever qualification sections in eligibility input", async () => {
+  const source = { id: "palantir", kind: "lever" as const, name: "Palantir", target: "palantir",
+    url: "https://jobs.lever.co/palantir", enabled: true, builtin: false, keywords: [] };
+  const posting = "https://jobs.lever.co/palantir/7d69cf8a-06fd-4f05-bd84-27149db29c4d";
+  const qualification = "Must be planning on graduating in 2028.";
+  const request = async () => Response.json([{
+    id: "7d69cf8a-06fd-4f05-bd84-27149db29c4d", text: "Software Engineer, Internship",
+    hostedUrl: posting, applyUrl: posting + "/apply", descriptionPlain: "Software engineering internship.",
+    lists: [{ text: "What We Require", content: `<li>${qualification}</li>` }],
+  }]);
+  expect((await fetchPostings(source, request))[0]?.description).toContain(qualification);
+});

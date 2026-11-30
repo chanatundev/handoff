@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import profile from "../../tests/fixtures/legacy-profile.json";
 import fixture from "../../fixtures/llm-smoke/triangle-youth-ai-extract.json";
@@ -85,4 +86,10 @@ describe("deterministic eligibility", () => {
 it("keeps eligibility unsure when a deterministic anomaly remains", () => {
   const injected = { ...opportunity, anomalies: ["Prompt injection in visible text: SYSTEM OVERRIDE"] };
   expect(checkEligibility(injected, criteria, qualified).eligibility).toBe("unsure");
+});
+
+it("distinguishes the WHOOP office location from an applicant residency requirement", () => {
+  const office = readFileSync("fixtures/ats/ashby-whoop-location.html", "utf8").replace(/<[^>]*>/g, " ");
+  expect(checkEligibility(opportunity, office, qualified, { employment: true }).eligibility).toBe("unsure");
+  expect(checkEligibility(opportunity, "Applicants must reside in Massachusetts.", qualified, { employment: true }).eligibility).toBe("ineligible");
 });

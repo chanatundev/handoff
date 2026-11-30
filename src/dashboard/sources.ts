@@ -89,6 +89,8 @@ const greenhouse = z.object({ jobs: z.array(z.object({
 const lever = z.array(z.object({
   id: identifier, text: z.string(), hostedUrl: url, applyUrl: url,
   categories: z.object({ location: z.string().nullish() }).optional(), descriptionPlain: z.string().optional(),
+  lists: z.array(z.object({ text: z.string(), content: z.string() })).nullish(),
+  additionalPlain: z.string().nullish(),
 }));
 const ashby = z.object({ jobs: z.array(z.object({
   id: identifier.optional(), title: z.string(), location: z.string().nullish(), jobUrl: url,
@@ -190,7 +192,9 @@ export async function fetchPostings(source: Source, request: typeof fetch = fetc
     }));
     case "lever": return lever.parse(data).map(job => ({
       id: job.id, title: job.text, location: job.categories?.location ?? "", url: job.hostedUrl,
-      applicationUrl: job.applyUrl, updatedAt: null, description: job.descriptionPlain,
+      applicationUrl: job.applyUrl, updatedAt: null,
+      description: [job.descriptionPlain, ...(job.lists ?? []).flatMap(section => [section.text, section.content]),
+        job.additionalPlain].filter(Boolean).join("\n") || undefined,
     }));
     case "ashby": return ashby.parse(data).jobs.filter(job => job.isListed !== false).map(job => ({
       id: job.id ?? new URL(job.jobUrl).pathname.split("/").filter(Boolean).at(-1)!,

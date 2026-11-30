@@ -221,13 +221,18 @@ test("an unknown consent requirement produces a review card without opening the 
   expect(status).toBe("halted_anomaly");
   expect(requests).not.toContain("/apply");
   expect((await trace.readRun(runId)).at(-1)).toMatchObject({
-    status, card: { opportunity: { eligibility: "unsure", parent_consent_required: "unknown" }, filled_fields: [] },
+    status, card: {
+      opportunity: { eligibility: "unsure", parent_consent_required: "unknown", anomalies: [] },
+      filled_fields: [],
+      blocked_actions: [expect.objectContaining({ rule: "submission_eligibility", reason: expect.stringMatching(/parent consent/i) })],
+    },
   });
 }, 15_000);
 
 test("serve routes all four stages to the selected clients and shares one spend cap", async () => {
   const { profile, trace, runId } = await start("stage-models");
   const fixture = llm.createLlmClient({ smoke: true });
+  const saved: unknown[] = [];
   const clients: llm.LlmClientOptions[] = [];
   const selected: string[] = [];
   vi.spyOn(llm, "createLlmClient").mockImplementation(options => {
@@ -236,14 +241,20 @@ test("serve routes all four stages to the selected clients and shares one spend 
     return Object.assign(new llm.AnthropicLlmClient({ smoke: true, costTracker: options?.costTracker }), {
       async extractOpportunity(...args: Parameters<typeof fixture.extractOpportunity>) {
         selected.push(model);
-        return fixture.extractOpportunity(...args);
+        const response = await fixture.extractOpportunity(...args);
+        return { ...response, json: { ...response.json, organizer: "Triangle Youth AI College Fellowship" } };
       },
       async mapFields(...args: Parameters<typeof fixture.mapFields>) {
         selected.push(model);
         return fixture.mapFields(...args);
       },
-      async complete({ schema }: Parameters<typeof fixture.complete>[0]) {
+      async complete({ schema, user }: Parameters<typeof fixture.complete>[0]) {
         selected.push(model);
+        if (model === "claude-haiku-5-5") {
+          expect(user).toContain("Project Abstract");
+          expect(user).toContain("CV");
+          expect(user).toContain("Pine Street Labs");
+        }
         return {
           json: schema.parse(model === "claude-sonnet-5-5"
             ? { eligibility: "eligible" } : { answer: profile.answer_library.find(entry => entry.id === "ai_safety_project_summary")!.answer }),
@@ -254,6 +265,8 @@ test("serve routes all four stages to the selected clients and shares one spend 
   });
   const registry = createToolRegistry({
     profile, trace, sources, spendCapUsd: 0.2,
+    draftContext: { links: {}, experiences: JSON.parse(await readFile("fixtures/profile.json", "utf8")).experiences },
+    saveAnswer: input => { saved.push(input); return undefined; },
     stages: {
       find: { backend: "codex-cli", model: "gpt-6-luna", effort: "low" },
       eligibility: { backend: "anthropic", model: "claude-sonnet-5-5", effort: "medium" },
@@ -263,10 +276,18 @@ test("serve routes all four stages to the selected clients and shares one spend 
   });
   expect(await runSource({ registry, runId, sourceId: sources[0].id, signal: new AbortController().signal,
     printCard: false, log: () => {} })).toBe("handoff_ready");
-  expect(selected).toEqual(["gpt-6-luna", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"]);
+  expect(selected).toEqual(["gpt-6-luna", "claude-sonnet-5-5", "gpt-6.2-sol", "gpt-6.2-sol", "claude-haiku-5-5", "gpt-6.2-sol"]);
+  expect(saved).toEqual([expect.objectContaining({ question: expect.stringContaining("Project Abstract"), opportunity: "Triangle Youth AI" })]);
   expect(clients.map(({ backend, reasoningEffort }) => [backend, reasoningEffort])).toEqual([
     ["codex-cli", "low"], ["anthropic", "medium"], ["claude-cli", "high"], ["codex-cli", undefined],
   ]);
   expect(new Set(clients.map(client => client.costTracker)).size).toBe(1);
   expect(clients[0].costTracker?.spendCapUsd).toBe(0.2);
+});
+
+test("an unknown draft topic in smoke mode leaves the run usable", async () => {
+  const { registry, runner } = await start("unknown-topic");
+  allowed(await registry.invoke("find_opportunities", { source: sources[0].id }, runner));
+  expect(allowed(await registry.invoke("draft_answer", { topic: "A new form question?" }, runner)).answer).toBe("");
+  expect(allowed(await registry.invoke("track_status", {}, runner)).status).toBe("running");
 });

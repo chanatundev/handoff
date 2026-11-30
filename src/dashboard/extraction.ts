@@ -58,16 +58,9 @@ export async function extractProfile(
   if (input.documentId) {
     const file = getDocument(input.documentId);
     if (!file) throw new Error("Document not found");
-    const buffer = await readFile(file.path);
-    if (file.doc.mime === "application/pdf") {
-      const pdf = await getDocumentProxy(new Uint8Array(buffer));
-      try { texts.push((await extractText(pdf, { mergePages: true })).text); }
-      finally { await pdf.destroy(); }
-    } else if (file.doc.filename.toLowerCase().endsWith(".docx")) {
-      texts.push((await mammoth.extractRawText({ buffer })).value);
-    } else {
-      throw new Error("Experience extraction supports PDF and DOCX");
-    }
+    const text = await readDocumentText(file.path, signal);
+    if (text === undefined) throw new Error("Experience extraction supports PDF and DOCX");
+    texts.push(text);
   }
   if (input.text) texts.push(input.text);
   const source = texts.join("\n\n").trim().slice(0, 60_000);
@@ -112,4 +105,15 @@ export function extractionTasks() {
     },
     async close() { controller.abort(); await Promise.all(pending); },
   };
+}
+
+export async function readDocumentText(path: string, signal?: AbortSignal): Promise<string | undefined> {
+  if (/\.pdf$/i.test(path)) {
+    const pdf = await getDocumentProxy(new Uint8Array(await readFile(path, { signal })));
+    try { return (await extractText(pdf, { mergePages: true })).text; }
+    finally { await pdf.destroy(); }
+  }
+  if (/\.docx$/i.test(path)) {
+    return (await mammoth.extractRawText({ buffer: await readFile(path, { signal }) })).value;
+  }
 }

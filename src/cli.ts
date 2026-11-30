@@ -75,7 +75,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
   const { Profile } = await import("./types.js");
   const { profileStore, settingsStore } = await import("./dashboard/stores.js");
   const { configuredSources, sourceStore } = await import("./dashboard/sources.js");
-  const profiles = !demoMode && existsSync(".handoff/profile.json") ? profileStore(".handoff") : undefined;
+  const profiles = !demoMode ? profileStore(".handoff") : undefined;
   const stored = profiles?.forRun();
   const settings = !demoMode && existsSync(".handoff/settings.json") ? settingsStore(".handoff").read() : undefined;
   const profile = stored?.profile ?? Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
