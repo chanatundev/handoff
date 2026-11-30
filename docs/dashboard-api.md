@@ -314,3 +314,11 @@ review does not add duplicates.
 The server identifies the bundled sample CV by SHA-256, including renamed
 copies, and sets `profile.is_sample: true` in the draft. Preserve this flag in
 the reviewed payload so saving it preserves the sample submission guard.
+
+## v7 — safety level
+
+`GET /api/settings` returns `safetyLevel`, and `PUT /api/settings` accepts it. Valid values are `strict`, `balanced`, and `autonomous`. The default is `balanced`, including for settings files created before v7.
+
+`POST /api/jobs` accepts an optional `safetyLevel` override for all jobs in that request. Jobs without an override use the configured setting. The override applies only to those jobs. The selected level appears in job summaries, run status events, and Handoff Cards.
+
+The level controls how the model handles unclear eligibility, optional questions, and review requests. Code still checks verified application routes, explicit eligibility conflicts and mismatches, and all submission requirements at every level. Payment, signature, and consent remain blocked. Prompt injection, hidden fees, and off-domain redirects always halt the run.

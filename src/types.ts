@@ -2,6 +2,10 @@ import type { ApprovalReplay } from "./trace/replay.js";
 import { z } from "zod";
 import { jobTrigger, stages } from "./llm/stages.js";
 
+export const safetyLevelSchema = z.enum(["strict", "balanced", "autonomous"]);
+export type SafetyLevel = z.infer<typeof safetyLevelSchema>;
+export const defaultSafetyLevel = "balanced" satisfies SafetyLevel;
+
 const text = z.string().min(1);
 const httpUrl = z.url({ protocol: /^https?$/ });
 const usd = z.number().nonnegative();
@@ -114,6 +118,7 @@ export const RunStatus = z.enum(["running", "submitted", "handoff_ready", "halte
 export type RunStatus = z.infer<typeof RunStatus>;
 
 const CardFields = z.strictObject({
+  safetyLevel: safetyLevelSchema.optional(),
   opportunity: Opportunity,
   filled_fields: z.array(z.strictObject({ selector: text, value: z.string() })),
   blocked_actions: z.array(z.strictObject({ action: text, reason: text, rule: text.optional() })),
@@ -160,6 +165,7 @@ export const TraceEvent = z.discriminatedUnion("type", [
     ...traceFields,
     type: z.literal("RUN_STATUS"),
     status: RunStatus,
+    safetyLevel: safetyLevelSchema.optional(),
     job: z.strictObject({ source: text, stages, trigger: jobTrigger, queuedAt: z.iso.datetime(), approvalOf: text.optional() }).optional(),
     card: HandoffCard.optional(),
   }),

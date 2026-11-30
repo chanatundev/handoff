@@ -22,6 +22,18 @@ Only HTTP(S) URLs without embedded credentials are eligible for navigation. The 
 
 A quoted fee above `profile.max_fee_usd` returns `FLAGGED` for human review. [Browser worker](src/browser/worker.ts)
 
+### Safety levels
+
+Set `safetyLevel` in dashboard settings or pass `handoff run --safety-level <level>`. The default is `balanced`.
+
+| Level | What the model does | Always enforced in code |
+| --- | --- | --- |
+| `strict` | Holds on unclear eligibility and leaves optional questions blank. | The approval, submission, and anomaly checks below apply. |
+| `balanced` | Continues unless an explicit requirement clearly fails. Drafts optional answers from profile facts. | The approval, submission, and anomaly checks below apply. |
+| `autonomous` | Holds on clear hard eligibility mismatches and fills all fields it can answer from profile facts. | The approval, submission, and anomaly checks below apply. |
+
+Payment, signatures, and consent are blocked. Submission and email require approval or `autoSubmit`, eligibility, no flags, complete required fields, the same registrable domain, and room under the daily cap. Email recipients must be listed in the posting. Sample profiles are blocked from real submissions. Prompt injection, hidden fees, and off-domain redirects halt the run.
+
 ## 2. Shared Gate for CLI and MCP
 
 Both [`src/runner.ts`](src/runner.ts) (`source: "runner"`) and [`src/mcp/server.ts`](src/mcp/server.ts) (`source: "mcp"`) execute through `createToolRegistry().invoke()` → `session.gate.dispatch()`. Malformed tool payloads and unknown tool names with valid run IDs also pass through the dispatcher for auditing.

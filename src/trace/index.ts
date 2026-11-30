@@ -116,6 +116,7 @@ export class TraceStore implements TraceWriter {
       const { additional_applications, ...fields } = card;
       return {
         ...redact(fields) as typeof fields,
+        safetyLevel: card.safetyLevel,
         screenshot_path: card.screenshot_path,
         opportunity: {
           ...redact(card.opportunity) as typeof card.opportunity,

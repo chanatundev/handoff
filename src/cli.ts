@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
-import { Command, InvalidArgumentError } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 import "./config.js";
+import { defaultSafetyLevel, safetyLevelSchema, type SafetyLevel } from "./types.js";
 
 const runnerLock = "traces/.runner.pid";
 const dashboardPort = () => Number(process.env.HANDOFF_DASHBOARD_PORT || 4100);
@@ -23,6 +24,7 @@ interface RunOptions {
   headed?: boolean;
   dashboard: boolean;
   submit?: boolean;
+  safetyLevel?: SafetyLevel;
   interval?: number;
   hold?: boolean;
 }
@@ -30,6 +32,7 @@ interface RunOptions {
 cli.command("run")
   .option("--smoke", "Use offline LLM fixtures")
   .option("--llm <backend>", "Select codex-cli, claude-cli, or anthropic")
+  .addOption(new Option("--safety-level <level>", "Select the model safety level").choices(safetyLevelSchema.options).default(defaultSafetyLevel))
   .option("--source <id>", "Run against one source")
   .option("--headed", "Show the Chromium window")
   .option("--no-submit", "Fill forms for review without submitting")
@@ -122,6 +125,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
     const hitsBefore = await readDemoHits?.();
     const registry = createToolRegistry({
       profile, sources, llmBackend, smoke: !llmBackend, stepDelayMs,
+      safetyLevel: options.safetyLevel,
       autoSubmit: options.submit !== false && (settings?.autoSubmit ?? false),
       maxSubmissionsPerDay: settings?.maxSubmissionsPerDay,
       spendCapUsd: settings?.spendCapUsd,

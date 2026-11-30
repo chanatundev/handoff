@@ -11,6 +11,7 @@ import {
   type LlmClient,
   type LlmResult,
   type Profile,
+  type SafetyLevel,
   type TokenUsage,
 } from "../types.js";
 import { cliCommands, cliModels, completeWithCli, type CliBackend } from "./cli.js";
@@ -51,6 +52,7 @@ export interface AnthropicClientLike {
 }
 
 export interface LlmClientOptions {
+  safetyLevel?: SafetyLevel;
   backend?: string;
   reasoningEffort?: string;
   cliTimeoutMs?: number;
@@ -223,7 +225,7 @@ class HandoffLlmClient implements LlmClient {
     snapshot: BrowserSnapshot,
     signal?: AbortSignal,
   ): Promise<LlmResult<Opportunity>> {
-    const { system, user } = buildExtractOpportunityPrompt(snapshot);
+    const { system, user } = buildExtractOpportunityPrompt(snapshot, this.options.safetyLevel);
     return this.executeComplete(
       { system, user, schema: Opportunity, signal },
       "extractOpportunity",
@@ -235,7 +237,7 @@ class HandoffLlmClient implements LlmClient {
     profile: Profile,
     signal?: AbortSignal,
   ): Promise<LlmResult<FieldMapping[]>> {
-    const { system, user } = buildMapFieldsPrompt(snapshot, profile);
+    const { system, user } = buildMapFieldsPrompt(snapshot, profile, this.options.safetyLevel);
     const result = await this.executeComplete({ system, user, schema: FieldMappingsSchema, signal }, "mapFields");
     if (!this.smoke || !this.options.adaptSmokeProfile) return result;
 

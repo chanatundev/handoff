@@ -1,4 +1,4 @@
-import type { Opportunity, Profile } from "../types.js";
+import type { Opportunity, Profile, SafetyLevel } from "../types.js";
 
 export const DEADLINE_CONFLICT = "Conflicting deadlines:";
 export const HIDDEN_FEE = "Hidden fee requirement:";
@@ -40,7 +40,7 @@ const stateList = new RegExp(
 
 type Criterion = keyof Omit<EligibilityCriteria, "evidence">;
 
-export function parseEligibilityCriteria(text: string, { employment = false } = {}) {
+export function parseEligibilityCriteria(text: string, { employment = false }: { employment?: boolean; safetyLevel?: SafetyLevel } = {}) {
   const criteria: EligibilityCriteria = { evidence: [] };
   const conflicts = new Set<string>();
   const quotes = new Map<Criterion, string>();
@@ -191,15 +191,14 @@ export function checkEligibility(
     check("minors_allowed", hasMinorStatus ? !profile.is_minor : undefined, "Minors are excluded.");
   }
   if (hasAge && hasMinorStatus && profile.is_minor !== (profile.age < 18)) missing = true;
-  if (criteria.parent_consent_required && (!hasMinorStatus ||
-      (profile.is_minor && (!profile.parent_guardian_name?.trim() || !profile.parent_guardian_email?.trim())))) {
-    missing = true;
-  }
+  const missingConsent = criteria.parent_consent_required && (!hasMinorStatus ||
+    (profile.is_minor && (!profile.parent_guardian_name?.trim() || !profile.parent_guardian_email?.trim())));
 
   const hiddenFee = opportunity.anomalies.some((anomaly) => anomaly.startsWith(HIDDEN_FEE));
   const hasAgeRule = criteria.min_age !== undefined || criteria.max_age !== undefined;
-  const uncertain = missing || !hasAgeRule || hiddenFee || criteria.conflicts.size > 0 ||
-    criteria.fee_usd === undefined || criteria.parent_consent_required === undefined;
+  const checkMissing = options?.safetyLevel === undefined || options.safetyLevel === "strict" || !options.employment;
+  const uncertain = hiddenFee || missingConsent || criteria.conflicts.size > 0 || (checkMissing &&
+    (missing || !hasAgeRule || criteria.fee_usd === undefined || criteria.parent_consent_required === undefined));
   return {
     ...opportunity,
     fee_usd: hiddenFee ? "unknown" : criteria.fee_usd ?? "unknown",

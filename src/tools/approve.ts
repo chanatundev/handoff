@@ -1,12 +1,12 @@
 import { createBrowserWorker } from "../browser/worker.js";
 import { config } from "../config.js";
 import { createGate } from "../policy/gate.js";
-import type { HandoffCard, Profile, SubmissionContext, TraceWriter } from "../types.js";
+import type { HandoffCard, Profile, SafetyLevel, SubmissionContext, TraceWriter } from "../types.js";
 import { fillApplication, type FillResult } from "./fill.js";
 import { buildHandoffCard } from "./handoff-card.js";
 
 export async function runApproval({
-  runId, approvalOf, trace, profile: currentProfile, signal, spendCapUsd, maxSubmissionsPerDay,
+  runId, approvalOf, trace, profile: currentProfile, signal, spendCapUsd, maxSubmissionsPerDay, safetyLevel,
 }: {
   runId: string;
   approvalOf: string;
@@ -15,6 +15,7 @@ export async function runApproval({
   signal: AbortSignal;
   spendCapUsd: number;
   maxSubmissionsPerDay: number;
+  safetyLevel?: SafetyLevel;
 }): Promise<FillResult["status"]> {
   const replays = trace.readReplays?.(approvalOf) ?? [];
   const cards: HandoffCard[] = [];
@@ -60,8 +61,8 @@ export async function runApproval({
         });
         outcome = fill.status;
         if (fill.finalScreenshot) {
-          cards.unshift(buildHandoffCard({ ...op, anomalies: [...op.anomalies, ...(fill.anomalies ?? [])] },
-            profile, fill, fill.finalScreenshot, 0));
+          cards.unshift({ ...buildHandoffCard({ ...op, anomalies: [...op.anomalies, ...(fill.anomalies ?? [])] },
+            profile, fill, fill.finalScreenshot, 0), safetyLevel });
         }
       } finally {
         await worker.kill();
@@ -84,7 +85,7 @@ export async function runApproval({
     error = "Approval could not restore the application. See the trace for details.";
   }
   await trace.write({
-    ...baseEvent, type: "RUN_STATUS", status: outcome, timestamp: new Date().toISOString(), error,
+    ...baseEvent, type: "RUN_STATUS", status: outcome, safetyLevel, timestamp: new Date().toISOString(), error,
     ...(card ? { card } : {}),
   });
   return outcome;

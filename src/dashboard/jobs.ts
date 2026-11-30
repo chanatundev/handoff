@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import { configuredSources, type BoardPosting } from "./sources.js";
 import { uniformStages, type jobTrigger, type StageModels } from "../llm/stages.js";
-import type { RunStatus, TraceWriter } from "../types.js";
+import type { RunStatus, SafetyLevel, TraceWriter } from "../types.js";
 import type { Settings } from "./stores.js";
 
 export { configuredSources } from "./sources.js";
@@ -18,11 +18,12 @@ export interface Job {
   approvalOf?: string;
   submittedBy?: string;
   stages: StageModels;
+  safetyLevel?: SafetyLevel;
   queuedAt: string;
   startedAt: string | null;
   finishedAt: string | null;
 }
-export type ExecuteJob = (job: Job, signal: AbortSignal, spendCapUsd: number, options: { postingIds?: string[]; boardPostings?: BoardPosting[]; autoSubmit: boolean; maxSubmissionsPerDay: number }) => Promise<Outcome>;
+export type ExecuteJob = (job: Job, signal: AbortSignal, spendCapUsd: number, options: { postingIds?: string[]; boardPostings?: BoardPosting[]; autoSubmit: boolean; maxSubmissionsPerDay: number; safetyLevel: SafetyLevel }) => Promise<Outcome>;
 const isoNow = () => new Date().toISOString();
 const historyLimit = 100;
 const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null });
@@ -30,13 +31,13 @@ const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null
 export function createRunManager(trace: TraceWriter, settings: () => Settings, run: ExecuteJob) {
   const approvals = new Set<string>();
   const jobs = new Map<string, Job>();
-  const queue: { job: Job; spendCapUsd: number; autoSubmit: boolean; maxSubmissionsPerDay: number; postingIds?: string[]; boardPostings?: BoardPosting[] }[] = [];
+  const queue: { job: Job & { safetyLevel: SafetyLevel }; spendCapUsd: number; autoSubmit: boolean; maxSubmissionsPerDay: number; postingIds?: string[]; boardPostings?: BoardPosting[] }[] = [];
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   let closed = false;
 
   async function recordStatus(job: Job, status: RunStatus) {
     await trace.write({
-      type: "RUN_STATUS", runId: job.runId, timestamp: (status === "running" ? job.startedAt : job.finishedAt) ?? isoNow(), source: "runner", status,
+      type: "RUN_STATUS", runId: job.runId, timestamp: (status === "running" ? job.startedAt : job.finishedAt) ?? isoNow(), source: "runner", status, safetyLevel: job.safetyLevel,
       job: { source: job.source, stages: job.stages, trigger: job.trigger, queuedAt: job.queuedAt, approvalOf: job.approvalOf },
       step: null, tool: null, input: null, observation: null, decision: null, policy_result: null,
       cost_usd: 0, screenshot_path: null, error: null,
@@ -66,7 +67,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
         try {
           await recordStatus(job, "running");
           controller.signal.throwIfAborted();
-          outcome = await run(structuredClone(job), controller.signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings });
+          outcome = await run(structuredClone(job), controller.signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, safetyLevel: job.safetyLevel, postingIds, boardPostings });
           // The runner normally writes its own final status and handoff card.
           const last = (await trace.readRun(job.runId)).filter(event => event.type === "RUN_STATUS").at(-1);
           if (last?.status !== outcome) await recordStatus(job, outcome);
@@ -95,14 +96,14 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
     return id === undefined || running.length + cancelled.length > 0;
   }
 
-  function enqueue(items: { source: string; stages: StageModels; approvalOf?: string; postingIds?: string[]; boardPostings?: BoardPosting[] }[], trigger: Job["trigger"]) {
+  function enqueue(items: { source: string; stages: StageModels; approvalOf?: string; postingIds?: string[]; boardPostings?: BoardPosting[]; safetyLevel?: SafetyLevel }[], trigger: Job["trigger"]) {
     if (closed) return [];
-    const { spendCapUsd, autoSubmit, maxSubmissionsPerDay } = settings();
-    const created = items.map(({ source, stages, approvalOf, postingIds, boardPostings }) => {
-      const job: Job = {
-        runId: randomUUID(), source, trigger, stages, approvalOf,
+    const { spendCapUsd, autoSubmit, maxSubmissionsPerDay, safetyLevel: configuredLevel } = settings();
+    const created = items.map(({ source, stages, approvalOf, postingIds, boardPostings, safetyLevel = configuredLevel }) => {
+      const job = {
+        runId: randomUUID(), source, trigger, stages, approvalOf, safetyLevel,
         state: "queued", status: null, queuedAt: isoNow(), startedAt: null, finishedAt: null,
-      };
+      } satisfies Job;
       if (approvalOf) approvals.add(approvalOf);
       jobs.set(job.runId, job);
       queue.push({ job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings });
@@ -118,9 +119,9 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
       closed = true;
       await kill();
     },
-    enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"], postings?: Record<string, string[]>, boards?: Map<string, BoardPosting[]>) {
+    enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"], postings?: Record<string, string[]>, boards?: Map<string, BoardPosting[]>, safetyLevel?: SafetyLevel) {
       const stages = { ...settings().stages, ...overrides };
-      return enqueue(sources.map(source => ({ source, stages, postingIds: postings?.[source], boardPostings: boards?.get(source) })), trigger);
+      return enqueue(sources.map(source => ({ source, stages, postingIds: postings?.[source], boardPostings: boards?.get(source), safetyLevel })), trigger);
     },
     async approve(runIds: string[]) {
       const selected = [];
@@ -136,7 +137,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
         const meta = statuses.find(event => event.job)?.job;
         const discovery = events.find(event => event.tool === "find_opportunities" && typeof event.input?.source === "string");
         const source = meta?.source ?? String(discovery?.input?.source ?? "unknown");
-        selected.push({ source, stages: meta?.stages ?? settings().stages, approvalOf: id });
+        selected.push({ source, stages: meta?.stages ?? settings().stages, approvalOf: id, safetyLevel: statuses.find(event => event.safetyLevel)?.safetyLevel });
       }
       // Check again after all trace reads, then enqueue synchronously to exclude concurrent approvals.
       for (const id of runIds) {
@@ -171,7 +172,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
         merged.push({
           runId, source, state: "done", status: last.status, stages: meta?.stages ?? legacyStages,
           trigger: meta?.trigger ?? (events.some(event => event.source === "mcp") ? "mcp" : "cli"),
-          approvalOf: meta?.approvalOf, submittedBy: submittedBy(events),
+          safetyLevel: start?.safetyLevel ?? last.safetyLevel, approvalOf: meta?.approvalOf, submittedBy: submittedBy(events),
           queuedAt: meta?.queuedAt ?? events[0].timestamp,
           startedAt: start?.timestamp ?? (meta ? null : events[0].timestamp), finishedAt: last.timestamp,
         });

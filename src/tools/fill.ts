@@ -5,9 +5,9 @@ import { OffDomainNavigationError, UntrustedNavigationError } from "../browser/w
 import { detectPageAnomalies } from "./extract.js";
 import { answerEntries, authorization, demographic, decline, fieldLabel, findAnswer, matchingOption, profileMapping } from "./application.js";
 import { isAllowedUrl } from "../policy/gate.js";
-import type {
-  BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
-  Profile, RunStatus, SubmissionContext, ToolCall, TraceEvent, TraceWriter,
+import {
+  defaultSafetyLevel, type BrowserField, type BrowserSnapshot, type BrowserWorker, type FieldMapping, type Gate, type GateContext, type LlmClient,
+  type Profile, type RunStatus, type SafetyLevel, type SubmissionContext, type ToolCall, type TraceEvent, type TraceWriter,
 } from "../types.js";
 
 export type FieldFill = FieldMapping;
@@ -37,6 +37,7 @@ interface FillOptions {
   firstStep?: number;
   stepDelayMs?: number;
   autoSubmit?: boolean;
+  safetyLevel?: SafetyLevel;
   alreadyOpen?: boolean;
   submissionContext?: (requiredFieldsFilled: boolean, page: BrowserSnapshot) => SubmissionContext;
   application?: { organizer: string; title: string; links: Record<string, string> };
@@ -72,7 +73,7 @@ function identifies(field: BrowserField, pattern: RegExp): boolean {
 }
 
 export async function fillApplication({
-  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0, attachment, draft, autoSubmit, alreadyOpen, submissionContext, application, opportunity, draftQuestion, useAnswer, smokeFields, approvalOf, replay, recordFill,
+  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0, attachment, draft, autoSubmit, safetyLevel = defaultSafetyLevel, alreadyOpen, submissionContext, application, opportunity, draftQuestion, useAnswer, smokeFields, approvalOf, replay, recordFill,
 }: FillOptions): Promise<FillResult> {
   const result: FillResult = {
     filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
@@ -182,7 +183,9 @@ export async function fillApplication({
             accepted.set(selector, { value });
           }
         }
-        for (const field of application || draftQuestion ? fields : []) {
+        const answerFields = application || draftQuestion ? [...fields] : [];
+        if (safetyLevel !== "strict") answerFields.sort((a, b) => Number(b.required) - Number(a.required));
+        for (const field of answerFields) {
           if (field.disabled || field.hidden || authorization(field) || accepted.has(field.selector)) continue;
           if (application && demographic(field)) {
             const value = field.options?.find(option => option.value && decline(option.label))?.value;
@@ -201,7 +204,7 @@ export async function fillApplication({
               ["radio", "checkbox"].includes(field.type) ? (field.label.trim().toLowerCase() === answer.answer.toLowerCase() ? answer.answer : undefined) :
               answer.answer;
             if (value) accepted.set(field.selector, { value, answerId: answer.id });
-          } else if (draftQuestion && field.required && (field.type === "textarea" ||
+          } else if (draftQuestion && (field.required || safetyLevel !== "strict") && (field.type === "textarea" ||
               field.type === "text" && /[?]|^(?:describe|tell us|explain|please (?:describe|share|list))/i.test(question))) {
             const call = makeCall("draft_answer", { url });
             const drafted = await dispatch(call, active => draftQuestion(question, call.step, active));
@@ -224,6 +227,7 @@ export async function fillApplication({
       for (const [selector, { value: proposed, answerId, recorded }] of accepted) {
         const field = fieldsBySelector.get(selector);
         if (!field || field.disabled || field.hidden ||
+          (!replay && safetyLevel === "strict" && !field.required && !(application && demographic(field))) ||
           (!fillableTypes.has(field.type) && !(application && ["radio", "checkbox"].includes(field.type))) ||
           authorization(field) || !proposed.trim()) continue;
 
