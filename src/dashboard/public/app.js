@@ -4,7 +4,7 @@ import {
   $, el, fill, api, announce, problem, STAGES, STAGE_LABEL,
 } from './ui.js';
 import {
-  config, loadConfig, loadSchedule, saveSettings, sourceName, stageSummary,
+  config, loadConfig, loadSchedule, saveSettings, sourceName, stageSummary, autoSubmitOn,
 } from './config.js';
 import { showSettings, settingsReplaced } from './settings.js';
 import { showProfile } from './profile.js';
@@ -19,7 +19,9 @@ const RUN_POLL_MS = 3000;
 const HOLD_MS = 13000;
 // A finished run's summary stream is closed once it has been quiet this long.
 const SUMMARY_QUIET_MS = 700;
-const LIST_LIMIT = 10;
+const LIST_LIMIT = 20;
+const RECENT_LIMIT = 8;
+const NEEDS_LIMIT = 5;
 // GET /api/jobs while any job is queued or running (contract), and slower while idle so
 // scheduled runs still show up.
 const JOBS_ACTIVE_MS = 2000;
@@ -32,14 +34,17 @@ const STATUS_LABEL = {
   idle: 'Waiting',
   queued: 'Queued',
   running: 'Working',
+  submitted: 'Submitted',
   handoff_ready: 'Ready for you',
   halted_anomaly: 'Halted · check page',
   killed: 'Killed',
   failed: 'Failed',
 };
+// Pills: green submitted, blue in progress, red needs you, amber queued, grey stopped.
 const STATUS_TONE = {
-  idle: '', queued: '', running: 'info', handoff_ready: 'you', halted_anomaly: 'warn', killed: 'bad', failed: 'bad',
+  idle: '', queued: 'warn', running: 'info', submitted: 'ok', handoff_ready: 'you', halted_anomaly: 'you', killed: 'bad', failed: 'bad',
 };
+const STATUS_SHORT = { handoff_ready: 'Needs you', halted_anomaly: 'Check page' };
 // Index into the progress steps: find, eligibility, fill, gate, your turn.
 const PHASE_OF = {
   find_opportunities: 0, extractOpportunity: 0, check_eligibility: 1,
@@ -104,7 +109,7 @@ function statusOf(events) {
 }
 
 // A killed or failed run never completed, so it has no card to fetch.
-const hasCard = (status) => status === 'handoff_ready' || status === 'halted_anomaly';
+const hasCard = (status) => status === 'submitted' || status === 'handoff_ready' || status === 'halted_anomaly';
 const isFinished = (status) => status !== 'idle' && status !== 'running';
 
 function cardOf(store, events = store.events) {
@@ -230,7 +235,7 @@ function activeRuns() {
 
 /* ---------- formatting ---------- */
 
-function chip(status, text = STATUS_LABEL[status] ?? status) {
+function chip(status, text = STATUS_SHORT[status] ?? STATUS_LABEL[status] ?? status) {
   const node = el('span', { className: 'chip', textContent: text });
   node.dataset.tone = STATUS_TONE[status] ?? '';
   if (status === 'running') node.dataset.live = '';
@@ -373,6 +378,7 @@ const FILTERS = {
   all: () => true,
   progress: (s) => s.status === 'running' || s.status === 'idle' || s.status === 'queued',
   you: (s) => s.status === 'handoff_ready' || s.status === 'halted_anomaly',
+  submitted: (s) => s.status === 'submitted',
   stopped: (s) => s.status === 'killed' || s.status === 'failed',
 };
 
@@ -382,7 +388,7 @@ function progressBar(summary) {
   for (let i = 0; i < 4; i++) {
     const seg = el('i');
     let s = i < reached ? 'done' : i === reached ? 'now' : '';
-    if (status === 'handoff_ready') s = 'done';
+    if (status === 'handoff_ready' || status === 'submitted') s = 'done';
     if (i === reached && status === 'halted_anomaly') s = 'warn';
     if (i === reached && (status === 'killed' || status === 'failed')) s = 'bad';
     seg.dataset.state = s;
@@ -397,11 +403,12 @@ function progressLabel(summary) {
   if (status === 'running' && !summary.events.length) return 'Starting the browser';
   if (status === 'running') {
     const { reached } = progressOf(summary.events, status);
-    if (reached >= 3) return `At the gate · ${held} held`;
+    if (reached >= 3) return autoSubmitOn() ? `Submitting · ${held} held for you` : `At the gate · ${held} held`;
     if (reached === 2) return `Filling the form · ${filled} field${filled === 1 ? '' : 's'} so far`;
     return reached === 1 ? 'Checking eligibility' : 'Reading the opportunity';
   }
-  if (status === 'handoff_ready') return `Stopped before Submit · ${filled} fields filled`;
+  if (status === 'submitted') return `Submitted by Handoff · ${filled} fields filled`;
+  if (status === 'handoff_ready') return `Filled · waiting for you to submit · ${filled} fields`;
   if (status === 'halted_anomaly') return 'Halted on a suspicious page';
   if (status === 'killed') return 'Stopped by the kill switch';
   if (status === 'failed') return 'The run failed';
@@ -433,7 +440,8 @@ function renderCards(summaries) {
   const canStart = state.jobsSupported !== false && !state.demo;
   const key = [current?.runId, current?.status, current?.filled, current?.held, current?.title,
     progressOf(current?.events ?? [], current?.status ?? 'idle').reached, [...state.killPending], state.stopAllPending,
-    waiting.map((s) => [s.runId, s.status, s.title]), held, running.length, queued, canStart];
+    waiting.map((s) => [s.runId, s.status, s.title]), held, running.length, queued, canStart,
+    summaries.filter(FILTERS.submitted).length, autoSubmitOn()];
 
   fill($('cards'), key, () => {
     const cards = [];
@@ -454,6 +462,7 @@ function renderCards(summaries) {
           cardButton('Open run', () => openRun(current.runId), 'btn btn-sm btn-primary')));
       card.onclick = () => openRun(current.runId);
       card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRun(current.runId); } };
+      card.firstChild.dataset.tint = 'lavender';
       cards.push(card);
     } else {
       cards.push(el('div', { className: 'card' },
@@ -482,7 +491,7 @@ function renderCards(summaries) {
         el('span', { className: 'muted', textContent: waiting.length > 1 ? `${waiting.length} runs` : next?.title ?? 'You are all caught up' }),
         el('span', { className: 'push' }),
         next && cardButton('Review', () => openRun(next.runId))));
-    you.firstChild.dataset.tone = waiting.length ? 'you' : '';
+    you.firstChild.dataset.tint = waiting.length ? 'peach' : '';
     if (next) {
       you.onclick = () => openRun(next.runId);
       you.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRun(next.runId); } };
@@ -490,12 +499,30 @@ function renderCards(summaries) {
     you.style.cursor = next ? '' : 'default';
     cards.push(you);
     // Held at the gate
-    const gate = el('div', { className: 'card', style: 'cursor:default' },
-      el('div', { className: 'field' },
-        el('p', { className: 'big' }, String(held), el('span', { className: 'unit', textContent: 'held at the gate' })),
-        el('p', { className: 'note', textContent: 'consent, submit and payment clicks stopped in code' })),
-      el('div', { className: 'card-foot', textContent: held ? 'Nothing was submitted' : 'No irreversible action attempted yet' }));
-    gate.firstChild.dataset.tone = held ? 'bad' : '';
+    // Submitted (autonomous submit on) or held at the gate (off).
+    const submitted = summaries.filter(FILTERS.submitted).length;
+    const auto = autoSubmitOn();
+    const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+    const gate = el('div', { className: 'card', role: submitted ? 'button' : null, tabIndex: submitted ? 0 : -1 },
+      auto
+        ? el('div', { className: 'field' },
+          el('p', { className: 'big' }, String(submitted), el('span', { className: 'unit', textContent: 'submitted' })),
+          el('p', { className: 'note', textContent: submitted ? 'by Handoff, on its own' : 'Handoff submits on its own when a run is ready' }))
+        : el('div', { className: 'field' },
+          el('p', { className: 'big' }, String(held), el('span', { className: 'unit', textContent: 'held at the gate' })),
+          el('p', { className: 'note', textContent: 'submit, payment and consent clicks stopped in code' })),
+      el('div', { className: 'card-foot' },
+        el('span', { className: 'muted', textContent: auto
+          ? `${held ? `${plural(held, 'click')} held` : 'Nothing held'} · never pays, signs or consents`
+          : held ? 'Nothing was paid, signed or submitted' : 'No irreversible action attempted yet' }),
+        el('span', { className: 'push' }),
+        submitted ? cardButton('View', () => showApplications('submitted')) : null));
+    gate.firstChild.dataset.tint = auto ? (submitted ? 'green' : '') : held ? 'yellow' : '';
+    gate.style.cursor = submitted ? '' : 'default';
+    if (submitted) {
+      gate.onclick = () => showApplications('submitted');
+      gate.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); showApplications('submitted'); } };
+    }
     cards.push(gate);
     return cards;
   });
@@ -508,23 +535,24 @@ function renderTable(summaries) {
     button.querySelector('.n').textContent = String(summaries.filter(FILTERS[name]).length);
   }
   const shown = summaries.filter(FILTERS[state.filter]);
+  $('apps-count').textContent = summaries.length ? `${shown.length} of ${summaries.length}` : '';
   const minute = Math.floor(Date.now() / 30000);
   const live = (s) => s.status === 'running' || s.status === 'queued';
-  fill($('rows'), [state.filter, minute, [...state.killPending], state.stopAllPending, shown.map((s) => [s.runId, s.status, s.title, s.filled, s.held, s.loaded, live(s) && progressLabel(s)])], () => shown.map((s) => {
-    const sub = live(s) ? progressLabel(s)
-      : s.loaded ? (s.source && sourceName(s.source) !== s.title ? sourceName(s.source) : `run ${shortId(s.runId)}`) : 'Loading…';
+  fill($('rows'), [state.filter, minute, [...state.killPending], state.stopAllPending, shown.map((s) => [s.runId, s.status, s.title, s.filled, s.held, s.loaded, live(s) && progressLabel(s), resumeOf(s)])], () => shown.map((s) => {
+    const { company, role } = positionOf(s);
+    const sub = live(s) ? progressLabel(s) : s.loaded ? role : 'Loading…';
+    const resume = resumeOf(s);
     const row = el('tr', { tabIndex: 0 },
       el('td', {}, el('div', { className: 'opp' },
-        el('span', { className: 'ico', innerHTML: '' }, docIcon()),
+        monogram(s.loaded ? company : '?'),
         el('div', { style: 'min-width:0' },
-          el('b', { textContent: s.loaded ? s.title : `Run ${shortId(s.runId)}` }),
+          el('b', { textContent: s.loaded ? company : `Run ${shortId(s.runId)}` }),
           el('small', { textContent: sub }),
           // Phones fold the status column into the title cell.
           s.loaded && Object.assign(chip(s.status), { className: 'chip only-sm', ariaHidden: 'true' })))),
-      el('td', { className: `num hide-sm${s.filled ? '' : ' zero'}`, textContent: String(s.filled) }),
-      el('td', { className: `num hide-sm${s.held ? '' : ' zero'}`, textContent: String(s.held) }),
+      el('td', { className: `hide-sm resume${resume ? '' : ' zero'}`, textContent: resume ?? '—', title: resume ?? '' }),
       el('td', { className: 'st' }, s.loaded ? chip(s.status) : null),
-      el('td', { className: 'end', textContent: ago(s.startedAt) }),
+      el('td', { className: 'end', textContent: whenOf(s) }),
       el('td', { className: 'act' }, live(s) && !state.demo
         ? killButton(s.runId, true, s.status === 'queued' ? 'Cancel' : 'Stop', s.title) : null));
     row.onclick = () => openRun(s.runId);
@@ -537,6 +565,71 @@ function renderTable(summaries) {
     ? 'No applications match this filter.'
     : state.errors.size ? 'Could not load runs.'
       : state.jobsSupported ? 'No runs yet. Press New run to start one.' : 'No runs yet. Start one with npm run handoff -- run';
+}
+
+/** Company and role for a row: the card's organiser and title, else the source's name. */
+function positionOf(s) {
+  const op = s.card?.opportunity;
+  const organizer = op?.organizer && op.organizer !== 'unknown' ? op.organizer : null;
+  const company = organizer ?? (s.source ? sourceName(s.source) : null) ?? s.title;
+  const role = op?.title && op.title !== company ? op.title
+    : s.source && sourceName(s.source) !== company ? sourceName(s.source) : `Run ${shortId(s.runId)}`;
+  return { company, role };
+}
+
+/** The document attached to the application, if any. */
+function resumeOf(s) {
+  const fromCard = s.card?.filled_fields.find((f) => /\.(pdf|docx?)$/i.test(String(f.value)))?.value;
+  const fromEvents = s.events.findLast((e) => e.input?.action === 'upload' || e.tool === 'upload')?.input;
+  const path = fromCard ?? fromEvents?.value ?? fromEvents?.path ?? fromEvents?.file;
+  return path ? String(path).split(/[\\/]/).pop() : null;
+}
+
+/** Applied time for submitted runs, start time for the rest. */
+function whenOf(s) {
+  const at = s.status === 'submitted' ? (s.job?.finishedAt ?? s.events.findLast((e) => e.type === 'RUN_STATUS')?.timestamp ?? s.startedAt) : s.startedAt;
+  return s.status === 'submitted' || !at ? ago(at) : `started ${ago(at).replace('Just now', 'just now')}`;
+}
+
+const HUES = 6;
+/** A two-letter monogram tile in one of a few soft colours, stable per name. */
+function monogram(name) {
+  const words = String(name ?? '?').replace(/[^\p{L}\p{N} ]/gu, ' ').trim().split(/\s+/);
+  const letters = (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? '?').slice(0, 2)).toUpperCase();
+  let hash = 0;
+  for (const c of String(name)) hash = (hash * 31 + c.codePointAt(0)) >>> 0;
+  const node = el('span', { className: 'mono-ico', ariaHidden: 'true', textContent: letters || '?' });
+  node.dataset.hue = String(hash % HUES);
+  return node;
+}
+
+/* ---------- dashboard lists ---------- */
+
+function miniRow(s, action) {
+  const { company, role } = positionOf(s);
+  const button = el('button', { type: 'button', className: 'mini-row' },
+    monogram(company),
+    el('span', { className: 'mini-main' }, el('b', { textContent: company }), el('small', { textContent: role })),
+    chip(s.status),
+    el('span', { className: 'mini-when', textContent: whenOf(s) }),
+    action && el('span', { className: 'mini-act', ariaHidden: 'true', textContent: action }));
+  button.ariaLabel = `${company}, ${role}: ${STATUS_LABEL[s.status] ?? s.status}${action ? `. ${action}` : ''}`;
+  button.onclick = () => openRun(s.runId);
+  return el('li', {}, button);
+}
+
+function renderLists(summaries) {
+  const needs = summaries.filter(FILTERS.you).slice(0, NEEDS_LIMIT);
+  const recent = summaries.filter((s) => s.loaded && isFinished(s.status) && s.status !== 'queued').slice(0, RECENT_LIMIT);
+  const minute = Math.floor(Date.now() / 30000);
+  fill($('needs-list'), [minute, needs.map((s) => [s.runId, s.status, s.title])], () => (needs.length
+    ? needs.map((s) => miniRow(s, s.status === 'halted_anomaly' ? 'Verify ›' : 'Review ›'))
+    : [el('li', { className: 'mini-empty', textContent: 'Nothing needs you. Runs that stop for you to submit or check a page show up here.' })]));
+  fill($('recent-list'), [minute, recent.map((s) => [s.runId, s.status, s.title, resumeOf(s)])], () => (recent.length
+    ? recent.map((s) => miniRow(s))
+    : [el('li', { className: 'mini-empty', textContent: state.jobsSupported === false ? 'No finished runs yet. Start one with npm run handoff -- run' : 'No finished runs yet. Press New run to start one.' })]));
+  $('needs-all').hidden = !summaries.some(FILTERS.you);
+  $('recent-all').hidden = !recent.length;
 }
 
 function docIcon() {
@@ -560,7 +653,7 @@ const visibleEvents = (store) => (state.replay ? store.events.slice(0, state.rep
 function progressOf(events, status) {
   const phases = events.map((e) => (isHeldClick(e) ? 3 : PHASE_OF[e.tool] ?? -1));
   let reached = Math.max(-1, ...phases);
-  if (status === 'handoff_ready') reached = 4;
+  if (status === 'handoff_ready' || status === 'submitted') reached = 4;
   if (['halted_anomaly', 'killed', 'failed'].includes(status)) reached = Math.max(reached, 0);
   if (status === 'running') reached = Math.max(reached, 0);
   return { reached, status };
@@ -574,16 +667,23 @@ function stepsFor(events, status, card) {
   const url = events.find((e) => e.input?.url)?.input.url;
   const lastAction = events.findLast((e) => ['fill', 'upload', 'click'].includes(e.input?.action) && !isHeldClick(e));
   const findings = anomaliesOf(events, card).length;
+  const heldSub = held ? `${held} action${held === 1 ? '' : 's'} held for you` : 'Pay, sign, consent held in code';
+  // With autonomous submit on, the gate lets Submit through; a run can still stop at handoff_ready.
+  const submits = status === 'submitted' || (autoSubmitOn() && status !== 'handoff_ready');
   const steps = [
     { title: 'Find the opportunity', sub: hostOf(url) },
     { title: 'Check eligibility', sub: card ? card.opportunity.eligibility[0].toUpperCase() + card.opportunity.eligibility.slice(1) : '' },
     { title: 'Fill the application', sub: fills ? `${fills} field${fills === 1 ? '' : 's'}` : '' },
-    { title: 'Stop before Submit', sub: held ? `${held} action${held === 1 ? '' : 's'} held` : 'Held in code, never clicked' },
-    { title: status === 'halted_anomaly' ? 'Your turn: verify' : 'Your turn', sub: '' },
+    submits
+      ? { title: 'Submit', sub: status === 'submitted' ? `Submitted by Handoff · ${heldSub.toLowerCase()}` : heldSub }
+      : { title: 'Stop before Submit', sub: held ? `${held} action${held === 1 ? '' : 's'} held` : 'Held in code, never clicked' },
+    status === 'submitted' ? { title: 'Done', sub: 'Nothing left for you' }
+      : { title: status === 'halted_anomaly' ? 'Your turn: verify' : 'Your turn', sub: '' },
   ];
   return steps.map((step, i) => {
     let s = i < reached ? 'done' : i === reached ? 'now' : 'todo';
     if (status === 'handoff_ready') s = i < 4 ? 'done' : 'you';
+    if (status === 'submitted') s = 'done';
     if (stopped && i === reached) s = status === 'halted_anomaly' ? 'warn' : 'bad';
     if (status === 'running' && held && i === 3) s = 'done';
     let sub = step.sub;
@@ -628,6 +728,7 @@ function svgIcon(kind) {
     const svg = document.createElementNS(ns, 'svg');
     svg.setAttribute('width', '16'); svg.setAttribute('height', '16'); svg.setAttribute('viewBox', '0 0 16 16');
     const shapes = {
+      check: [['path', { d: 'M2.5 8.5l3.5 3.5 7.5-8', fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2 }]],
       lock: [['rect', { x: 2.5, y: 7, width: 11, height: 7.5, rx: 1.5, fill: 'currentColor' }], ['path', { d: 'M5 7V5a3 3 0 016 0v2', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }]],
       alert: [['rect', { x: 6, y: 1.5, width: 4, height: 9, rx: 1, fill: 'currentColor' }], ['rect', { x: 6, y: 12, width: 4, height: 3, rx: 1, fill: 'currentColor' }]],
       stop: [['rect', { x: 3, y: 3, width: 10, height: 10, rx: 2, fill: 'currentColor' }]],
@@ -659,6 +760,42 @@ function browserBox(events, label) {
   return box;
 }
 
+// Policy rule ids, in words. Unknown ids are shown with underscores turned into spaces.
+const RULE_LABEL = {
+  daily_limit: 'daily limit reached', max_submissions_per_day: 'daily limit reached', submission_limit: 'daily limit reached',
+  consent: 'consent is yours to give', parent_consent: 'consent is yours to give', payment: 'payment is yours', pay: 'payment is yours',
+  sign: 'signing is yours', signature: 'signing is yours', auto_submit_off: 'autonomous submit is off', sample_profile: 'sample profile',
+  opportunity_anomaly: 'the page looked wrong', irreversible_action: 'irreversible action', not_eligible: 'not eligible',
+  missing_required: 'a required field is empty',
+};
+const ruleLabel = (rule) => (rule && rule !== 'default_allow' ? RULE_LABEL[rule] ?? String(rule).replace(/_/g, ' ') : null);
+
+/** Held actions with the rule that held each one: from the card, matched to the gate's denials. */
+function heldItems(events, card) {
+  const denials = events.filter((e) => e.type === 'POLICY_BLOCKED' || e.policy_result === 'DENIED');
+  if (card) {
+    return card.blocked_actions.map((b) => {
+      const what = b.action === 'parent_consent' ? 'Parent consent' : b.action;
+      const match = denials.find((e) => { const n = nameOf(e); return n && (what.includes(n) || n.includes(what)); });
+      return { what, why: b.reason, rule: b.rule ?? match?.decision?.rule ?? null };
+    });
+  }
+  return events.filter(isHeldClick).map((e) => ({ what: nameOf(e) || 'Irreversible action', why: e.decision?.reason ?? '', rule: e.decision?.rule ?? null }));
+}
+
+function heldList(items) {
+  return el('ul', { className: 'held' }, items.map(({ what, why, rule }) => el('li', {},
+    el('b', { textContent: `${what} held` }),
+    ruleLabel(rule) && el('span', { className: 'rule-tag', textContent: ruleLabel(rule), title: `Policy rule: ${rule}` }),
+    why && el('span', { textContent: why }))));
+}
+
+/** Why a filled run stopped instead of submitting (e.g. the sample-profile guard), from its final status event. */
+function stopReason(events) {
+  const text = events.findLast((e) => e.type === 'RUN_STATUS' && e.status === 'handoff_ready')?.observation;
+  return typeof text === 'string' && text.trim() ? text.trim() : null;
+}
+
 function handoffBox(events, status, card) {
   const subject = gateSubject(events);
   const name = subject ? nameOf(subject.main) || 'an irreversible action' : 'Submit';
@@ -666,18 +803,21 @@ function handoffBox(events, status, card) {
   const box = el('div', { className: 'box box-pad' },
     stateHead('you', svgIcon('lock'), `Stopped before ${name}`,
       `Your turn. The policy gate held ${heldCount} action${heldCount === 1 ? '' : 's'} in code. Nothing was submitted.`));
+  const reason = status === 'handoff_ready' && stopReason(events);
+  if (reason) {
+    const sample = /sample profile/i.test(reason);
+    box.append(el('p', { className: 'reason' }, el('b', { textContent: 'Why it stopped: ' }), reason,
+      sample && ' ', sample && Object.assign(el('a', { href: '#/profile', textContent: 'Open Profile' }), { className: 'link-inline' })));
+  }
   if (card) {
     box.append(el('h4', { textContent: 'Your checklist' }),
       el('ul', { className: 'checklist' }, card.human_checklist.map((c) => el('li', { textContent: c }))));
   } else if (!state.replay) {
     box.append(el('p', { className: 'lead', style: 'margin-top:16px', textContent: 'Writing the Handoff Card…' }));
   }
-  const held = card
-    ? card.blocked_actions.map((b) => [b.action === 'parent_consent' ? 'Parent consent' : b.action, b.reason])
-    : (subject?.held ?? []).map((e) => [nameOf(e) || 'Irreversible action', e.decision?.reason ?? '']);
+  const held = heldItems(events, card);
   if (held.length) {
-    box.append(el('h4', {}, 'Held at the gate', el('span', { className: 'n', textContent: String(held.length) })),
-      el('ul', { className: 'held' }, held.map(([what, why]) => el('li', {}, el('b', { textContent: what }), why && el('span', { textContent: why })))));
+    box.append(el('h4', {}, 'Held at the gate', el('span', { className: 'n', textContent: String(held.length) })), heldList(held));
   }
   if (card?.filled_fields.length) {
     box.append(el('details', { className: 'more' },
@@ -754,6 +894,29 @@ function killedBox(events) {
   return box;
 }
 
+function submittedBox(events, card) {
+  const fills = card ? card.filled_fields.length : fillCount(events);
+  const box = el('div', { className: 'box box-pad' },
+    stateHead('ok', svgIcon('check'), 'Submitted',
+      `Handoff filled ${fills} field${fills === 1 ? '' : 's'} and submitted this application on its own. It did not pay, sign or give consent.`));
+  const held = heldItems(events, card);
+  if (held.length) {
+    box.append(el('h4', {}, 'Still held for you', el('span', { className: 'n', textContent: String(held.length) })), heldList(held));
+  }
+  if (card?.human_checklist?.length) {
+    box.append(el('h4', { textContent: 'Worth a look' }),
+      el('ul', { className: 'checklist' }, card.human_checklist.map((c) => el('li', { textContent: c }))));
+  }
+  if (card?.filled_fields.length) {
+    box.append(el('details', { className: 'more' },
+      el('summary', {}, 'What Handoff sent', el('span', { className: 'muted', style: 'font-weight:400', textContent: `${card.filled_fields.length} fields` })),
+      el('table', { className: 'fields' }, el('tbody', {}, card.filled_fields.map((f) => el('tr', {},
+        el('th', { textContent: fieldName(f.selector), title: f.selector, scope: 'row' }),
+        el('td', { textContent: f.value })))))));
+  }
+  return box;
+}
+
 function failedBox(events) {
   const error = events.findLast((e) => e.error)?.error ?? 'See the audit log.';
   return el('div', { className: 'box box-pad' }, stateHead('bad', svgIcon('alert'), 'Run failed', error));
@@ -764,7 +927,8 @@ function primaryKind(events, status) {
   if (status === 'killed') return 'killed';
   if (status === 'failed') return 'failed';
   if (status === 'halted_anomaly') return 'evidence';
-  if (status === 'handoff_ready' || gateSubject(events)) return 'handoff';
+  if (status === 'submitted') return 'submitted';
+  if (status === 'handoff_ready' || (gateSubject(events) && !autoSubmitOn())) return 'handoff';
   return 'browser';
 }
 
@@ -794,7 +958,7 @@ function renderRun() {
   const sub = state.replay ? 'Played back from the audit log. No browser is running.'
     : op ? [op.organizer !== 'unknown' && op.organizer, op.deadline && `deadline ${op.deadline}`, op.fee_usd === 0 ? 'free' : op.fee_usd === 'unknown' ? 'fee unknown' : `$${op.fee_usd} fee`, `run cost ${money(card.cost_usd)}`].filter(Boolean).join(' · ')
     : queued ? [sourceName(job.source), `queued ${clock(job.queuedAt)}`].join(' · ')
-    : [summary.source && sourceName(summary.source) !== summary.title && sourceName(summary.source), events[0] && `started ${clock(events[0].timestamp)}`, status === 'running' && 'it stops before anything it can’t undo'].filter(Boolean).join(' · ');
+    : [summary.source && sourceName(summary.source) !== summary.title && sourceName(summary.source), events[0] && `started ${clock(events[0].timestamp)}`, status === 'running' && (autoSubmitOn() ? 'it never pays, signs or consents' : 'it stops before anything it can’t undo')].filter(Boolean).join(' · ');
   $('run-sub').textContent = sub;
 
   const badge = $('status');
@@ -822,6 +986,7 @@ function renderRun() {
       : kind === 'browser' ? browserBox(events, state.replay ? 'What the agent saw' : 'What the agent sees')
       : kind === 'handoff' ? handoffBox(events, status, card)
       : kind === 'evidence' ? evidenceBox(events, card)
+      : kind === 'submitted' ? submittedBox(events, card)
       : kind === 'killed' ? killedBox(events)
       : failedBox(events),
   ]);
@@ -891,7 +1056,8 @@ function renderReplay(store) {
 
 /* ---------- render ---------- */
 
-const NAV = { 'nav-dashboard': ['dashboard', 'run'], 'nav-profile': ['profile'], 'nav-settings': ['settings'] };
+const NAV = { 'nav-dashboard': ['dashboard'], 'nav-applications': ['applications', 'run'], 'nav-profile': ['profile'], 'nav-settings': ['settings'] };
+const VIEWS = ['dashboard', 'applications', 'run', 'profile', 'settings'];
 
 function render() {
   const active = activeRuns();
@@ -905,11 +1071,15 @@ function render() {
     if (views.includes(state.view)) $(id).setAttribute('aria-current', 'page');
     else $(id).removeAttribute('aria-current');
   }
-  for (const view of ['dashboard', 'run', 'profile', 'settings']) $(`${view}-view`).hidden = state.view !== view;
+  for (const view of VIEWS) $(`${view}-view`).hidden = state.view !== view;
+  const youCount = summaries.filter(FILTERS.you).length;
+  $('you-count').hidden = !youCount;
+  $('you-count').textContent = String(youCount);
+  $('you-count').title = `${youCount} need${youCount === 1 ? 's' : ''} you`;
 
-  const onRuns = state.view === 'dashboard' || state.view === 'run';
+  const onRuns = state.view === 'dashboard' || state.view === 'applications' || state.view === 'run';
   $('run-select').hidden = !onRuns;
-  $('new-run').hidden = state.view !== 'dashboard';
+  $('new-run').hidden = state.view !== 'dashboard' && state.view !== 'applications';
   $('new-run').disabled = state.demo;
   // Stop all is global while anything runs; the run view's own kill switch covers a single run.
   const stopAll = $('stop-all');
@@ -917,11 +1087,15 @@ function render() {
   stopAll.disabled = state.stopAllPending;
   $('stop-all-label').textContent = state.stopAllPending ? 'Stopping…' : active.length > 1 ? `Stop all (${active.length})` : 'Stop all';
 
-  if (state.view === 'dashboard') {
-    $('page-title').textContent = 'Applications';
-    renderAuto();
-    renderCards(summaries);
-    renderTable(summaries);
+  if (state.view === 'dashboard' || state.view === 'applications') {
+    $('page-title').textContent = state.view === 'dashboard' ? 'Dashboard' : 'Applications';
+    if (state.view === 'dashboard') {
+      renderAuto();
+      renderCards(summaries);
+      renderLists(summaries);
+    } else {
+      renderTable(summaries);
+    }
     // The audit log and status always track the run in focus, even while the drawer is closed.
     const focus = live ?? summaries[0];
     if (focus) {
@@ -931,7 +1105,7 @@ function render() {
     $('drawer-root').hidden = true;
   } else if (state.view === 'run' && state.runId) {
     const crumb = el('button', { type: 'button', className: 'crumb', textContent: 'Applications' });
-    crumb.onclick = showDashboard;
+    crumb.onclick = () => showApplications();
     const here = rowOf(state.runId);
     $('page-title').replaceChildren(crumb, el('span', { className: 'muted', ariaHidden: 'true', textContent: ' / ' }),
       here.status === 'running' ? 'Live run' : here.status === 'queued' ? 'Queued run' : `Run ${shortId(state.runId)}`);
@@ -1097,6 +1271,17 @@ function openRun(runId) {
   if (hasCard(statusOf(store.events)) && !cardOf(store)) fetchCard(store);
   render();
   window.scrollTo(0, 0);
+}
+
+function showApplications(filter = null) {
+  stopReplay();
+  state.view = 'applications';
+  if (filter) state.filter = filter;
+  setHash('applications');
+  state.drawer = false;
+  render();
+  $('content').scrollTop = 0;
+  loadSummaries();
 }
 
 function showDashboard() {
@@ -1286,7 +1471,7 @@ function startNewRun() {
       render();
       pollJobs();
     },
-    onSettings: () => showPage('settings'),
+    onSettings: (section) => showPage('settings', section),
   });
 }
 
@@ -1325,7 +1510,7 @@ function renderAuto() {
   const sources = config.settings?.schedule?.sources ?? [];
   const hadFocus = box.contains(document.activeElement) && document.activeElement.classList.contains('switch');
   box.toggleAttribute('data-on', on);
-  const rebuilt = fill(box, [on, sched.nextRunAt, sched.intervalMinutes, sources, Boolean(config.settings), state.autoPending, Math.floor(Date.now() / 30000)], () => {
+  const rebuilt = fill(box, [on, sched.nextRunAt, sched.intervalMinutes, sources, Boolean(config.settings), state.autoPending, Math.floor(Date.now() / 30000), autoSubmitOn()], () => {
     const toggle = config.settings && switchFor(on);
     const edit = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Schedule' });
     edit.onclick = () => showPage('settings');
@@ -1336,8 +1521,10 @@ function renderAuto() {
           el('span', { className: 'auto-state', textContent: on ? 'On' : 'Off' }),
           on && el('span', { className: 'auto-when', textContent: `Next run ${nextText(sched.nextRunAt)} · ${everyText(sched.intervalMinutes)} · ${sourcesText(sources)}` })),
         el('small', { id: 'auto-desc', textContent: on
-          ? 'Handoff finds and prepares applications on its own. It always stops before submit.'
-          : 'Handoff runs only when you start one. Turn this on to let it work on its own; it still stops before submit.' })),
+          ? autoSubmitOn()
+            ? 'Handoff finds, fills and submits applications on its own. It never pays, signs or gives consent.'
+            : 'Handoff finds and fills applications on its own, then stops before submit for you.'
+          : 'Handoff runs only when you start one. Turn this on to let it find and apply on its own.' })),
       el('div', { className: 'auto-actions' }, toggle, edit),
     ];
   });
@@ -1386,15 +1573,24 @@ function setHash(view) {
   history.replaceState(null, '', view ? `${base}#/${view}` : base);
 }
 
-function showPage(view) {
+function showPage(view, section = null) {
   stopReplay();
   state.view = view;
   state.drawer = false;
   setHash(view);
   render();
   $('content').scrollTop = 0;
-  if (view === 'settings') showSettings($('settings-view'), { saved: render });
-  else showProfile($('profile-view'));
+  const shown = view === 'settings' ? showSettings($('settings-view'), { saved: render }) : showProfile($('profile-view'));
+  // Deep links such as #/settings/set-submit land on that section.
+  if (section) {
+    shown.then(() => {
+      const target = document.getElementById(section);
+      if (!target) return;
+      (target.closest('section, details') ?? target).scrollIntoView({ block: 'start' });
+      target.tabIndex = -1;
+      target.focus({ preventScroll: true });
+    });
+  }
 }
 
 /* ---------- replay ---------- */
@@ -1444,6 +1640,9 @@ $('open-log').onclick = openDrawer;
 $('drawer-close').onclick = closeDrawer;
 $('scrim').onclick = closeDrawer;
 $('nav-dashboard').onclick = showDashboard;
+$('nav-applications').onclick = () => showApplications();
+$('needs-all').onclick = () => showApplications('you');
+$('recent-all').onclick = () => showApplications('all');
 $('nav-profile').onclick = () => showPage('profile');
 $('nav-settings').onclick = () => showPage('settings');
 $('new-run').onclick = startNewRun;
@@ -1451,8 +1650,9 @@ $('stop-all').onclick = stopAll;
 window.addEventListener('hashchange', route);
 
 function route() {
-  const view = location.hash.match(/^#\/(profile|settings)$/)?.[1];
-  if (view && state.view !== view) showPage(view);
+  if (location.hash === '#/applications') { if (state.view !== 'applications') showApplications(); return; }
+  const [, view, section] = location.hash.match(/^#\/(profile|settings)(?:\/([\w-]+))?$/) ?? [];
+  if (view && (state.view !== view || section)) showPage(view, section);
 }
 $('run-select').onchange = (e) => openRun(e.target.value || null);
 for (const button of $('filters').children) {
@@ -1468,7 +1668,7 @@ document.addEventListener('keydown', (e) => {
   e.preventDefault();
 });
 // Relative times on the list.
-setInterval(() => { if (state.view === 'dashboard') render(); }, 30000);
+setInterval(() => { if (state.view === 'dashboard' || state.view === 'applications') render(); }, 30000);
 
 async function start() {
   setTimeout(() => { document.body.dataset.settled = ''; }, 2500);

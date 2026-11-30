@@ -1,11 +1,12 @@
 // Settings: which model does each stage, how many runs at once, spend cap, schedule.
 import {
-  el, icon, ICONS, STAGES, announce, cloneJson, field, pageState, problem, saveBar, switchButton,
+  el, icon, ICONS, STAGES, announce, cloneJson, field, pageState, problem, saveBar, switchButton, tocLayout,
 } from './ui.js';
 import {
   config, loadConfig, loadSchedule, saveSettings, stageHead, stageRow, humanRow, unavailableNote,
-  stagesCopy, sourceChecks,
+  stagesCopy, sourceChecks, enabledSources,
 } from './config.js';
+import { sourcesPanel } from './sources.js';
 
 const INTERVALS = [
   [15, 'Every 15 minutes'], [30, 'Every 30 minutes'], [60, 'Every hour'], [120, 'Every 2 hours'],
@@ -21,6 +22,8 @@ function normalize(settings) {
   const copy = cloneJson(settings);
   copy.stages = stagesCopy(copy.stages);
   copy.schedule = { enabled: false, intervalMinutes: 60, sources: [], ...copy.schedule };
+  // v4: a server that predates autoSubmit gets no key (it would be stripped anyway).
+  if ('autoSubmit' in copy) copy.autoSubmit = copy.autoSubmit !== false;
   return copy;
 }
 
@@ -44,14 +47,13 @@ export async function showSettings(root, { saved } = {}) {
 }
 
 function build(root) {
-  const bar = saveBar(() => { draft = normalize(config.settings); build(root); announce('Changes discarded'); });
+  root.querySelector('.with-toc')?.disconnect?.();
+  const bar = saveBar(() => { draft = normalize(config.settings); build(root); announce('Changes discarded'); }, () => save());
   const sync = () => bar.set(dirty() ? 'dirty' : 'clean');
-  const form = el('form', { className: 'page', noValidate: true });
+  const page = el('div', { className: 'page-wide' });
 
-  // The rule, first: no stage, setting or schedule can submit.
-  form.append(el('p', { className: 'rule-note' }, icon(ICONS.lock),
-    el('span', {}, el('b', { textContent: 'There is no submit step. ' }),
-      'Handoff never submits, pays, signs or consents. You do that yourself, from the Handoff Card.')));
+  // The rule, first: what Handoff may do on its own, and what it never does.
+  const submitPanel = autoSubmitPanel(sync);
 
   // Models
   const models = el('section', { className: 'panel', ariaLabelledby: 'set-models' },
@@ -123,24 +125,41 @@ function build(root) {
   interval.value = String(schedule.intervalMinutes);
   interval.onchange = () => { schedule.intervalMinutes = Number(interval.value); sync(); };
 
-  const sourceField = sourcesField(schedule, sync);
+  let sourceField = sourcesField(schedule, sync);
   details.append(field('How often', interval), sourceField);
   const auto = el('section', { className: 'panel', ariaLabelledby: 'set-auto' },
     el('div', { className: 'panel-head row' },
       el('div', {},
-        el('h2', { id: 'set-auto', textContent: 'Autonomous mode' }),
-        el('p', { textContent: 'Handoff looks for opportunities and prepares applications on its own. Every run still stops before submit and waits for you.' })),
+        el('h2', { id: 'set-auto', textContent: 'Schedule' }),
+        el('p', { textContent: 'Autonomous mode: Handoff looks for new postings on a timer and applies on its own, following the Autonomous submit switch above.' })),
       toggle),
     details);
 
-  form.append(models, runs, auto, bar.bar);
+  // Sources save on their own; the schedule's source list follows them.
+  const sources = sourcesPanel({
+    onChange: () => {
+      const next = sourcesField(schedule, sync);
+      sourceField.replaceWith(next);
+      sourceField = next;
+      onSaved();
+    },
+  });
+
+  page.append(tocLayout([
+    { id: 'set-submit', label: 'Autonomous submit', node: submitPanel },
+    { id: 'set-sources', label: 'Sources', node: sources },
+    { id: 'set-models', label: 'Models', node: models },
+    { id: 'set-runs', label: 'Runs', node: runs },
+    { id: 'set-auto', label: 'Schedule', node: auto },
+  ], { label: 'Settings sections', after: [bar.bar] }));
   bar.set(dirty() ? 'dirty' : 'clean');
 
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    if (form.querySelector('[aria-invalid=true]')) {
+  const save = async () => {
+    const drafted = [submitPanel, models, runs, auto];
+    const invalid = drafted.map((n) => n.querySelector('[aria-invalid=true]')).find(Boolean);
+    if (invalid) {
       bar.set('error', 'Fix the highlighted fields first.');
-      form.querySelector('[aria-invalid=true]').focus();
+      invalid.focus();
       return;
     }
     if (schedule.enabled && sourceField.dataset.none === 'true') {
@@ -160,7 +179,61 @@ function build(root) {
       bar.set('error', problem(error, 'settings'));
     }
   };
-  root.replaceChildren(form);
+  for (const node of [models, runs, auto]) {
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); save(); }
+    });
+  }
+  root.replaceChildren(page);
+}
+
+/** Autonomous submit (v4). On a server without it, say what that server does instead. */
+function autoSubmitPanel(sync) {
+  const head = el('div', { className: 'panel-head row' });
+  const section = el('section', { className: 'panel panel-key', ariaLabelledby: 'set-submit' }, head);
+  const fixed = el('p', { className: 'rule-note' }, icon(ICONS.lock),
+    el('span', {}, el('b', { textContent: 'Pay, sign and consent are always yours. ' }),
+      'Fixed in code: no setting, schedule or page can let Handoff do them.'));
+  if (!('autoSubmit' in draft)) {
+    head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Autonomous submit' }),
+      el('p', { textContent: 'This Handoff server always stops before submit. Update Handoff to let it submit on its own.' })));
+    section.append(fixed);
+    return section;
+  }
+  const desc = el('p', { id: 'set-submit-desc' });
+  const describe = () => {
+    desc.textContent = draft.autoSubmit
+      ? 'On: Handoff submits applications and sends the emails they require on its own. It stops and asks you when something looks wrong.'
+      : 'Off: Handoff fills everything, then stops before submit. You submit from the Handoff Card.';
+  };
+  const toggle = switchButton('Autonomous submit', draft.autoSubmit, (on) => {
+    draft.autoSubmit = on;
+    toggle.setAttribute('aria-checked', String(on));
+    describe(); sync();
+  });
+  toggle.removeAttribute('aria-label');
+  toggle.setAttribute('aria-labelledby', 'set-submit');
+  toggle.setAttribute('aria-describedby', 'set-submit-desc');
+  describe();
+  head.append(el('div', {}, el('h2', { id: 'set-submit', textContent: 'Autonomous submit' }), desc), toggle);
+  if ('maxSubmissionsPerDay' in draft) {
+    const perDay = el('input', { className: 'input', type: 'number', min: '0', max: '50', step: '1', inputMode: 'numeric', value: String(draft.maxSubmissionsPerDay) });
+    const perDayField = field('Submissions per day', perDay, {
+      id: 'set-per-day',
+      hint: 'Handoff only submits when the opportunity is eligible, nothing looked wrong, every required field is filled, and today’s limit isn’t reached. 0 means it never submits on its own.',
+    });
+    perDay.oninput = () => {
+      const n = Number(perDay.value);
+      const bad = perDay.value === '' || !Number.isInteger(n) || n < 0 || n > 50;
+      perDayField.setError(bad ? 'Enter a whole number from 0 to 50.' : null);
+      if (!bad) draft.maxSubmissionsPerDay = n;
+      sync();
+    };
+    perDayField.classList.add('per-day');
+    section.append(perDayField);
+  }
+  section.append(fixed);
+  return section;
 }
 
 /** Source checkboxes. All ticked is stored as [] ("all", including sources added later). */
@@ -170,12 +243,18 @@ function sourcesField(schedule, sync) {
     node.append(el('p', { className: 'hint', textContent: problem(config.errors.sources, 'the source list') }));
     return node;
   }
-  const { list, boxes } = sourceChecks(config.sources, schedule.sources, () => {
+  const usable = enabledSources();
+  if (!usable.length) {
+    node.dataset.none = 'true';
+    node.append(el('p', { className: 'hint', textContent: 'No sources are turned on. Turn one on under Sources.' }));
+    return node;
+  }
+  const { list, boxes } = sourceChecks(usable, schedule.sources, () => {
     const picked = boxes.filter((b) => b.checked).map((b) => b.value);
     schedule.sources = picked.length === boxes.length ? [] : picked;
     node.dataset.none = String(!picked.length);
     sync();
   });
-  node.append(list, el('p', { className: 'hint', textContent: 'All ticked also includes sources you add later.' }));
+  node.append(list, el('p', { className: 'hint', textContent: 'All ticked also includes sources you add or turn on later.' }));
   return node;
 }

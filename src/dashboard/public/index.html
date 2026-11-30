@@ -17,11 +17,12 @@
   <aside class="side">
     <div class="brand">
       <svg width="26" height="26" viewBox="0 0 22 22" aria-hidden="true"><rect class="mark-bg" width="22" height="22" rx="5"/><path d="M5 11h7M9 7.5l3.5 3.5L9 14.5" fill="none" stroke="#F4F2EB" stroke-width="2" stroke-linecap="square"/><rect x="15" y="5" width="2.5" height="12" fill="#B3D27A"/></svg>
-      <div><b>Handoff</b><small>by Kohsu</small></div>
+      <div><b>Handoff</b></div>
     </div>
     <nav aria-label="Main">
       <ul class="nav">
-        <li><button id="nav-dashboard" type="button" aria-current="page"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Applications<span id="live-dot" class="badge" title="A run is live" hidden><span class="sr-only">, a run is live</span></span></button></li>
+        <li><button id="nav-dashboard" type="button" aria-current="page"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Dashboard<span id="live-dot" class="badge" title="A run is live" hidden><span class="sr-only">, a run is live</span></span></button></li>
+        <li><button id="nav-applications" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z"/><path d="M9 1.5V5h3.5M6 8.5h4M6 11h4"/></svg>Applications<span id="you-count" class="count" hidden></span></button></li>
         <li><button id="nav-profile" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5"/></svg>Profile</button></li>
         <li><button id="nav-settings" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>Settings</button></li>
       </ul>
@@ -48,16 +49,30 @@
         <div class="sec"><h2 id="now-title">Right now</h2></div>
         <div id="cards" class="cards"></div>
         <div class="gap"></div>
-        <div class="sec"><h2 id="apps-title">All applications</h2></div>
+        <div class="lists">
+          <section class="box mini" aria-labelledby="needs-title">
+            <div class="mini-head"><h2 id="needs-title">Needs you</h2><button id="needs-all" class="link" type="button">View all<span aria-hidden="true"> ›</span></button></div>
+            <ul id="needs-list" class="mini-list"></ul>
+          </section>
+          <section class="box mini" aria-labelledby="recent-title">
+            <div class="mini-head"><h2 id="recent-title">Recently finished</h2><button id="recent-all" class="link" type="button">View all<span aria-hidden="true"> ›</span></button></div>
+            <ul id="recent-list" class="mini-list"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="applications-view" class="view" aria-labelledby="apps-title" hidden>
+        <div class="sec"><h2 id="apps-title">All applications</h2><span id="apps-count" class="muted push"></span></div>
         <div id="filters" class="pills" role="group" aria-labelledby="apps-title">
           <button class="pill" type="button" data-filter="all" aria-pressed="true">All<span class="n"></span></button>
           <button class="pill" type="button" data-filter="progress" aria-pressed="false">In progress<span class="n"></span></button>
           <button class="pill" type="button" data-filter="you" aria-pressed="false">Needs you<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="submitted" aria-pressed="false">Submitted<span class="n"></span></button>
           <button class="pill" type="button" data-filter="stopped" aria-pressed="false">Stopped<span class="n"></span></button>
         </div>
         <div class="table">
           <table>
-            <thead><tr><th scope="col">Opportunity</th><th scope="col" class="num hide-sm">Fields filled</th><th scope="col" class="num hide-sm">Held</th><th scope="col" class="st">Status</th><th scope="col" class="end">Started</th><th scope="col" class="act"><span class="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th scope="col">Position</th><th scope="col" class="hide-sm">Resume</th><th scope="col" class="st">Status</th><th scope="col" class="end">Applied</th><th scope="col" class="act"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <p id="rows-empty" class="empty" hidden></p>
