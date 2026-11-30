@@ -98,6 +98,23 @@ const documents = z.strictObject({
 const links = z.object({ website: z.string(), portfolio: z.string(), github: z.string(), linkedin: z.string() });
 const profileFields = Profile.extend({ links, experiences: z.array(Experience) });
 export const profileInput = profileFields.omit({ attachment_path: true, is_sample: true, answer_library: true });
+export const starterAnswer = AnswerInput.pick({ question: true, answer: true, tags: true }).extend({
+  category: z.enum(["about_me", "experience", "skills"]),
+});
+export const extractionReview = z.object({
+  profile: z.object({
+    full_name: z.string().trim(),
+    email: z.string().trim().pipe(z.union([z.email(), z.literal("")])),
+    phone: z.string().trim(),
+    location: z.string().trim(),
+    links: links.partial(),
+    experiences: z.array(Experience.omit({ id: true }).extend({ id: z.string().optional() })),
+    education: Profile.shape.education.unwrap(),
+    skills: z.array(z.string().trim().min(1)),
+    is_sample: z.boolean(),
+  }).partial(),
+  answers: z.array(starterAnswer.extend({ opportunity: z.null(), source: z.literal("ai") })).max(6),
+});
 const storedProfile = profileFields.omit({ attachment_path: true }).extend({ documents: z.array(documents) });
 export const answerInput = AnswerInput;
 export type ProfileDocument = z.infer<typeof documents>;
@@ -169,6 +186,46 @@ export function profileStore(dir: string) {
     replace(profile: z.infer<typeof profileInput>) {
       const current = store.read();
       return store.write({ ...current, ...profile, is_sample: false });
+    },
+    applyExtraction({ profile, answers }: z.infer<typeof extractionReview>) {
+      const current = store.read();
+      const normalize = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase();
+      const key = (...parts: string[]) => JSON.stringify(parts.map(normalize));
+      const { links, experiences = [], education = [], skills, is_sample, ...contact } = profile;
+      const merged = { ...current };
+      for (const field of Object.keys(contact) as (keyof typeof contact)[]) {
+        const value = contact[field];
+        if (value) merged[field] = value;
+      }
+      for (const field of Object.keys(links ?? {}) as (keyof typeof current.links)[]) {
+        const value = links?.[field]?.trim();
+        if (value) merged.links[field] = value;
+      }
+      if (skills?.length) merged.skills = [...new Map(skills.map(skill => [normalize(skill), skill])).values()];
+      const dateMatches = (a: string, b: string) => !a || !b || a.startsWith(b) || b.startsWith(a);
+      for (const item of experiences) {
+        const duplicate = merged.experiences.some(existing => key(existing.title, existing.org) === key(item.title, item.org) &&
+          dateMatches(existing.start, item.start));
+        if (!duplicate && (item.title.trim() || item.org.trim())) merged.experiences.push({ ...item, id: randomUUID() });
+      }
+      for (const item of education) {
+        const duplicate = merged.education.some(existing => key(existing.school, existing.degree, existing.field) ===
+          key(item.school, item.degree, item.field) && dateMatches(existing.start, item.start));
+        if (!duplicate && item.school.trim()) merged.education.push(item);
+      }
+      for (const answer of answers) {
+        if (merged.answer_library.some(entry => entry.opportunity === null &&
+          key(entry.question, entry.answer) === key(answer.question, answer.answer))) continue;
+        merged.answer_library.push({ ...answer, id: randomUUID(), updatedAt: new Date().toISOString(), usedCount: 0 });
+      }
+      if (is_sample === true) {
+        merged.is_sample = true;
+      } else if (current.is_sample && contact.full_name && contact.email) {
+        const bundled = sample();
+        merged.is_sample = normalize(merged.full_name) === normalize(bundled.full_name) ||
+          normalize(merged.email) === normalize(bundled.email);
+      }
+      return store.write(merged);
     },
     reset() {
       const previous = store.read();

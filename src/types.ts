@@ -18,9 +18,12 @@ export const AnswerEntry = AnswerInput.extend({
 });
 export type AnswerEntry = z.infer<typeof AnswerEntry>;
 export const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
-export const Education = z.object({ school: text, degree: text, field: text, start: month, end: month.nullable() });
+const profileDate = z.string().regex(/^(?:\d{4}(?:-(?:0[1-9]|1[0-2]))?)?$/);
+export const Education = z.object({
+  school: text, degree: z.string(), field: z.string(), start: profileDate, end: profileDate.nullable(),
+});
 export const Experience = z.object({
-  id: text, title: text, org: text, start: month, end: month.nullable(), summary: text,
+  id: text, title: z.string(), org: z.string(), start: profileDate, end: profileDate.nullable(), summary: z.string(),
 });
 export const Profile = z.object({
   full_name: text,
@@ -37,6 +40,7 @@ export const Profile = z.object({
   phone: z.string().default(""),
   location: z.string().default(""),
   education: z.array(Education).default([]),
+  skills: z.array(z.string()).default([]),
   blocked_actions: z.array(text),
   answer_library: z.union([z.array(AnswerEntry), z.record(z.string(), z.string()).transform(answers =>
     Object.entries(answers).filter(([, answer]) => answer.trim()).map(([id, answer]): AnswerEntry => ({

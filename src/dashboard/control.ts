@@ -12,7 +12,7 @@ import { createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
 import { createSearchPostings, fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget, type BoardPosting, type Posting } from "./sources.js";
 import { extractProfile, extractionInput, extractionTasks } from "./extraction.js";
 import { createLlmClient } from "../llm/index.js";
-import { answerInput, backends, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
+import { answerInput, backends, extractionReview, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
 
 export interface AgentOptions {
   dir?: string;
@@ -240,6 +240,11 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     const task = extracts.get(req.params.taskId);
     if (!task) return res.status(404).json({ error: "task not found" });
     res.json(task);
+  });
+  router.post("/profile/apply-extraction", express.json({ limit: "700kb" }), (req, res) => {
+    const parsed = extractionReview.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    res.json(profile.applyExtraction(parsed.data));
   });
   router.post("/profile/documents", upload.single("file"), (req, res) => {
     const doc = req.file && req.file.size <= 10 * 1024 * 1024 && profile.add(req.file, req.body?.kind);

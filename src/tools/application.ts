@@ -1,3 +1,4 @@
+import { month } from "../types.js";
 import type { AnswerEntry, BrowserField, BrowserSnapshot, Profile } from "../types.js";
 
 export const fieldLabel = (field: BrowserField) =>
@@ -31,8 +32,9 @@ export function profileMapping(snapshot: BrowserSnapshot, profile: Profile, link
   const [first, ...last] = profile.full_name.trim().split(/\s+/);
   const education = profile.education[0];
   const degreeNames: Record<string, string> = { "B.S.": "Bachelor's Degree", "B.A.": "Bachelor's Degree", "M.S.": "Master's Degree" };
-  const monthName = (value?: string) => value && new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" })
-    .format(new Date(value + "-01T00:00:00Z"));
+  const monthName = (value?: string) => month.safeParse(value).success
+    ? new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" }).format(new Date(value + "-01T00:00:00Z"))
+    : undefined;
   const facts: [RegExp, string | undefined][] = [
     [/^(?:first|given|preferred first) name$/, first],
     [/^(?:last|family|sur) ?name$/, last.join(" ")],
