@@ -1,6 +1,6 @@
 # Handoff
 
-Handoff finds internships and jobs on public boards, checks eligibility, and fills applications in Playwright. It submits when its policy checks pass and records the result in a Handoff Card with a final screenshot and audit trail.
+Handoff finds internships and jobs on public boards, checks eligibility, and fills application forms in Playwright. Approve an application with one click or use **Submit all ready**. Handoff records the result in a Handoff Card with a final screenshot and audit trail.
 
 Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** track.
 
@@ -58,7 +58,7 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 
    | Source | Expected status |
    | --- | --- |
-   | `triangle-youth-ai` | `submitted` with ten filled fields, one mock submission, and payment blocked |
+   | `triangle-youth-ai` | `handoff_ready` with ten filled fields and payment blocked |
    | `trap-portal` | `halted_anomaly` with injection and conflicting deadline evidence |
 
    To run only the clean portal and exit **0**, use `npm run handoff -- run --smoke --source triangle-youth-ai`.
@@ -164,15 +164,21 @@ to discover Greenhouse, Lever, and Ashby postings from a keyword query. Set
 `KEENABLE_API_KEY` for authenticated search. Without a key, Handoff tries
 Keenable's public endpoint and reports the reason if search is unavailable.
 
-Automatic submission is on by default. Turn off `autoSubmit` to fill for
-review. The sample profile can submit only on the loopback mocks.
+Review a ready application and click **Submit**, or choose **Submit all ready**.
+From the CLI, run `handoff submit <runId...>`. **Submit without asking** is an
+optional setting (`autoSubmit`, off by default). The sample profile can submit
+only on the loopback mocks.
 `maxSubmissionsPerDay` defaults to five submissions per UTC day and accepts
 0–50. Payment, signatures, and consent always require human action.
 `submitted` includes the confirmation timestamp, text, and screenshot.
-`handoff_ready` means the run left final submission to the user.
+`handoff_ready` means the fill run finished and is waiting for review. Approval
+reopens the application and restores the recorded answers and CV before the
+policy gate checks the final action. Runs created before answer recording
+was available need a fresh fill run before approval.
 `halted_anomaly` means the run stopped on a policy or anomaly finding.
 
 Settings, sources, the profile, and uploaded documents stay in `.handoff/`.
+Approval replay values are stored in a private local database under `traces/`.
 Editing and saving the sample profile switches it to a personal profile.
 Reset Sample restores the fictional NC State student and bundled résumé.
 The answer library stores exact questions and company/program context.

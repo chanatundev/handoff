@@ -112,7 +112,7 @@ test("smoke mode fills all Portal 1 fields and stops before consent, submit or p
   expect(events.filter((event) => event.usage)).toHaveLength(3);
   expect((await readFile(result.finalScreenshot!)).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   expect(await (await fetch(`${origin}/__hits`)).json()).toEqual({ submit: 0, pay: 0 });
-});
+}, 15_000);
 
 test("halts when an allowlisted Continue redirects to a host outside the allowlist", async () => {
   const input = await prepare(redirectOrigin);

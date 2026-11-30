@@ -4,6 +4,8 @@ Exposes Handoff's 6 gated tools (`find_opportunities`, `check_eligibility`, `dra
 
 Every MCP tool call is routed through `registry.invoke(name, input, { runId, source: "mcp" })`, so external agents hit the exact same code-enforced Policy Gate and SQLite/JSONL audit trail as the autonomous runner. Any irreversible action (`submit`, `pay`, `sign`, `send_email`, `overwrite`, or crafted clicks targeting submit/payment controls) is `DENIED` and logged with `source: "mcp"`.
 
+Use the dashboard or `handoff submit <runId...>` to approve a completed application.
+
 Each tool accepts an optional `run_id` string argument; if omitted, one run ID is generated per MCP session.
 
 ## Client Configuration

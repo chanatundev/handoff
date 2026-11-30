@@ -1,3 +1,4 @@
+import type { ApprovalReplay } from "./trace/replay.js";
 import { z } from "zod";
 import { jobTrigger, stages } from "./llm/stages.js";
 
@@ -118,7 +119,7 @@ const CardFields = z.strictObject({
   // Total LLM spend for the run.
   cost_usd: usd,
 });
-export const HandoffCard = CardFields.extend({ additional_applications: z.array(CardFields).optional() });
+export const HandoffCard = CardFields.extend({ submittedBy: text.optional(), additional_applications: z.array(CardFields).optional() });
 export type HandoffCard = z.infer<typeof HandoffCard>;
 
 export const TokenUsage = z.strictObject({
@@ -155,7 +156,7 @@ export const TraceEvent = z.discriminatedUnion("type", [
     ...traceFields,
     type: z.literal("RUN_STATUS"),
     status: RunStatus,
-    job: z.strictObject({ source: text, stages, trigger: jobTrigger, queuedAt: z.iso.datetime() }).optional(),
+    job: z.strictObject({ source: text, stages, trigger: jobTrigger, queuedAt: z.iso.datetime(), approvalOf: text.optional() }).optional(),
     card: HandoffCard.optional(),
   }),
 ]);
@@ -179,6 +180,8 @@ export interface GateContext {
   /** Last observed page URL, used when a browser action has no destination URL. */
   currentUrl?: string;
   autoSubmit?: boolean;
+  approvalOf?: string;
+  approvalIndex?: number;
   submission?: SubmissionContext;
 }
 
@@ -209,8 +212,11 @@ export interface Gate {
 }
 
 export interface TraceWriter {
+  saveReplay?(runId: string, replay: ApprovalReplay): void;
+  readReplays?(runId: string): ApprovalReplay[];
+  approvalAttempted?(runId: string): boolean;
   submissionsOn?(day: string): number;
-  reserveSubmission?(event: TraceEvent, maxPerDay: number): boolean;
+  reserveSubmission?(event: TraceEvent, maxPerDay: number): boolean | "already_attempted";
   addRunPii?(runId: string, extra: string[]): void;
   setRunProfile?(runId: string, profile: Profile, extra: (string | null | undefined)[]): () => void;
   /** List run IDs in first-seen order. */

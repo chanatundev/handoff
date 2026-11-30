@@ -2,9 +2,9 @@
 
 Every tool call passes through the shared Policy Gate. Pay, Sign, Consent, and Overwrite are denied in code. Form controls are checked using normalized DOM labels, names, IDs, selectors, and destinations. [Policy implementation](src/policy/gate.ts)
 
-## 1. Automatic submission and email
+## 1. Approval, automatic submission, and email
 
-`autoSubmit` defaults to `true`. The gate admits Submit and Send email only when all of these checks pass.
+Handoff fills the application for review. Approve it with one click or choose **Submit all ready**. The optional **Submit without asking** setting (`autoSubmit`) defaults to `false`. Approval satisfies the confirmation requirement for application submission. The gate still enforces the following checks.
 
 | Check | Requirement |
 | --- | --- |
@@ -16,7 +16,7 @@ Every tool call passes through the shared Policy Gate. Pay, Sign, Consent, and O
 | Daily cap | `maxSubmissionsPerDay` defaults to 5 and accepts 0–50. The trace store reserves an attempt atomically before browser execution and counts it against the UTC day, including attempts whose confirmation could not be verified. |
 | Email recipient | The address must appear on the opportunity's own posting or application page. |
 
-Denials carry a rule and reason into the trace and Handoff Card. A `submitted` card includes the submission timestamp, confirmation text, and screenshot. When the browser cannot verify confirmation after an attempt, it records `needs_help` and halts.
+Denials carry a rule and reason into the trace and Handoff Card. A `submitted` card includes the submission timestamp, confirmation text, and screenshot. When the browser cannot verify confirmation after an attempt, it records `needs_help` and halts. Approval does not retry a run whose submission was already attempted. Original values and CV identity are stored in a private local replay database. JSONL and dashboard events remain redacted.
 
 Only HTTP(S) URLs without embedded credentials are eligible for navigation. The mock flows use exact document routes and verify the method, page, and field names on native form POSTs. Hosted application forms can run page JavaScript. The worker checks document navigation and redirect hops, blocks write requests during fill, and enables scoped writes during a gated submission. Service workers are blocked. Unexpected navigation stops the run.
 

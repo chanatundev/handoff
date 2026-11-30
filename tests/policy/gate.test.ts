@@ -269,3 +269,21 @@ test("recognizes registrable domains and restricts email recipients to the posti
   expect(gate.check(call({ action: "send_email", url, recipient: "HIRING@example.co.uk" }), ctx).result).toBe("ALLOWED");
   expect(gate.check(call({ action: "submit", url: "https://jobs.other.co.uk/apply" }), ctx).rule).toBe("submission_domain");
 });
+
+test("approval grants confirmation while preserving policy and the sample guard", () => {
+  const { gate } = setup();
+  const remote = "https://employer.example/apply";
+  const local = "http://127.0.0.1:4001/apply";
+  const ctx: GateContext = {
+    ...context, currentUrl: remote, approvalOf: "original", autoSubmit: false,
+    submission: { eligible: true, hasAnomalies: false, requiredFieldsFilled: true,
+      applicationUrl: remote, maxSubmissionsPerDay: 5, submissionsToday: 0, observedEmails: new Set() },
+  };
+  expect(gate.check(call({ action: "submit", url: remote }), ctx).rule).toBe("sample_profile");
+  const mock = { ...ctx, currentUrl: local, submission: { ...ctx.submission!, applicationUrl: local } };
+  expect(gate.check(call({ action: "submit", url: local }), mock).result).toBe("ALLOWED");
+  expect(gate.check(call({ action: "send_email", url: local }), mock).result).toBe("DENIED");
+  for (const action of ["pay", "sign", "consent"]) {
+    expect(gate.check(call({ action, url: local }), mock).result).toBe("DENIED");
+  }
+});
