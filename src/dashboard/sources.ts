@@ -9,6 +9,8 @@ import { jsonStore } from "./stores.js";
 
 const url = z.string().refine(value => isAllowedUrl(value), "Expected an HTTP(S) URL");
 const slug = z.string().regex(/^[a-zA-Z0-9_-]+$/);
+// Board tokens may contain dots (e.g. Ashby "monday.com"); they are URI-encoded when used.
+const boardToken = z.string().regex(/^[a-zA-Z0-9._-]+$/);
 export const sourceInput = z.object({
   name: z.string().trim().min(1), kind: z.enum(["mock", "greenhouse", "lever", "ashby", "url", "search"]),
   target: z.string().trim().min(1), url, enabled: z.boolean(),
@@ -20,11 +22,11 @@ export const sourceUpdate = sourceInput.omit({ kind: true }).partial();
 export const isBoard = (source: Source) => source.kind === "greenhouse" || source.kind === "lever" || source.kind === "ashby";
 export function validTarget(source: Source) {
   if (source.kind === "search") return source.target.trim().length > 0 && source.target.length <= 120;
-  return isBoard(source) ? slug.safeParse(source.target).success : isAllowedUrl(source.target);
+  return isBoard(source) ? boardToken.safeParse(source.target).success : isAllowedUrl(source.target);
 }
 
 const boardFile = z.object({ boards: z.array(z.object({
-  id: slug, name: z.string(), kind: z.enum(["greenhouse", "lever", "ashby"]), target: slug, url,
+  id: slug, name: z.string(), kind: z.enum(["greenhouse", "lever", "ashby"]), target: boardToken, url,
 })) });
 
 /** Verified public boards from fixtures/job-boards.json (snapshot), all disabled by default. */

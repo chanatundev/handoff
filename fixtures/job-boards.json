@@ -603,7 +603,7 @@
       "sector": "tech"
     },
     {
-      "id": "monday.com",
+      "id": "monday-com",
       "name": "Monday.Com",
       "kind": "ashby",
       "target": "monday.com",
@@ -873,7 +873,7 @@
       "sector": "tech"
     },
     {
-      "id": "checkout.com",
+      "id": "checkout-com",
       "name": "Checkout.Com",
       "kind": "ashby",
       "target": "checkout.com",

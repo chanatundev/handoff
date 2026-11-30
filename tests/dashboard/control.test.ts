@@ -183,7 +183,7 @@ test("lists disabled official boards, validates source targets, filters postings
   const { http, token, run } = await setup({ fetch: boardFetch });
   const auth = { "X-Handoff-Token": token };
   const builtins = (await http.get("/api/sources").expect(200)).body;
-  expect(builtins.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind))).toHaveLength(3);
+  expect(builtins.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind)).length).toBeGreaterThan(100);
   expect(builtins.filter(source => source.enabled).map(source => source.kind)).toEqual(["mock", "mock"]);
   expect(boardFetch).not.toHaveBeenCalled();
   await http.delete("/api/sources/palantir").set(auth).expect(400);
