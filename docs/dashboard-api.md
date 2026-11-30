@@ -108,3 +108,102 @@ Existing endpoints stay as they are: `GET /api/runs`, `GET /api/runs/:id/card`,
 A live job's events stream on the existing SSE route as soon as its state is
 `running`. The UI refreshes `/api/jobs` every 2 s while any job is queued or
 running.
+
+---
+
+# v4 additions (autonomous submit, real job sources, profile tools)
+
+Supersedes v3 where they conflict. Product decisions from the owner:
+
+- **Submit and Send email are allowed by default** (setting `autoSubmit`,
+  default `true`). Pay, Sign and Consent stay denied in code; no setting can
+  change that. With `autoSubmit: false` the v3 behaviour (deny submit/send
+  email) applies.
+- **Sample-profile guard:** while the profile is still the bundled sample
+  (`profile.is_sample === true`), submit/send email are allowed only on the
+  local mock portals (localhost/127.0.0.1). On any other host the run fills
+  everything and stops at `handoff_ready` with the reason
+  `"sample profile: add your own details to submit to real employers"`.
+  Editing and saving the profile sets `is_sample: false`.
+- **No domain allowlist.** `allowed_domains` is removed from the profile, the
+  UI and the gate. Instead the agent prompt tells it to treat links and page
+  text as untrusted, never follow links found in page content unless they are
+  the application flow for the current opportunity, and to stop with status
+  `halted_anomaly` and a `needs_help` reason when unsure. The existing
+  injection / anomaly detectors still halt runs. Step and spend caps stay.
+- A run that submits ends with new status **`submitted`** (exit code 0).
+  `handoff_ready` still means "filled, waiting for you to submit".
+
+## Types (changes)
+
+```ts
+type RunStatus = "submitted" | "handoff_ready" | "halted_anomaly" | "killed" | "failed";
+
+interface Settings {           // v3 fields plus:
+  autoSubmit: boolean;         // default true
+}
+
+type SourceKind = "mock" | "greenhouse" | "lever" | "ashby" | "url";
+interface Source {
+  id: string;                  // slug, unique
+  name: string;
+  kind: SourceKind;
+  // greenhouse/lever/ashby: the company's board token, e.g. "acme"
+  // url: a direct job-posting or application URL
+  // mock: the local portal URL
+  target: string;
+  url: string;                 // human link to the board/posting
+  enabled: boolean;
+  keywords: string[];          // filter postings by title, e.g. ["intern", "software"]; empty = all
+  builtin: boolean;            // shipped defaults (can be disabled, not deleted)
+}
+
+interface AnswerEntry {
+  id: string;
+  question: string;            // the exact or normalised question text
+  answer: string;
+  category: "about_me" | "motivation" | "experience" | "skills" | "logistics" | "links" | "other";
+  opportunity: string | null;  // company / program this answer was written for; null = reusable everywhere
+  tags: string[];
+  source: "user" | "ai";       // ai = drafted during a run and saved
+  updatedAt: string;
+  usedCount: number;
+}
+
+interface Profile {            // v3 minus allowed_domains; plus:
+  is_sample: boolean;
+  education: { school: string; degree: string; field: string; start: string; end: string | null }[];
+  phone: string;
+  location: string;            // replaces school/state for display; keep `state` field
+  answer_library: AnswerEntry[];   // was Record<string,string>; migrate old keys
+                                   // to entries with opportunity null, category guessed
+}
+```
+
+## Endpoints (new / changed)
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| GET | `/api/sources` | – | `Source[]` (now includes kind/target/enabled/keywords/builtin) |
+| POST | `/api/sources` | `Omit<Source, "id" \| "builtin">` | 201 `Source` (validates the board token by fetching its public API) |
+| PUT | `/api/sources/:id` | `Partial<Omit<Source, "id" \| "builtin" \| "kind">>` | `Source` |
+| DELETE | `/api/sources/:id` | – | 204 (400 for builtin) |
+| GET | `/api/sources/:id/postings` | – | `{ postings: { id: string; title: string; location: string; url: string; updatedAt: string \| null }[] }` (live from the public board API, keyword-filtered, max 50) |
+| POST | `/api/jobs` | `{ sources: string[]; postings?: Record<string, string[]>; stages?: ... }` | as v3; `postings` picks specific posting ids per source, otherwise the agent picks the best matches (max 3 per source per run) |
+| GET | `/api/profile/answers` | query `q`, `category`, `opportunity` | `AnswerEntry[]` |
+| POST | `/api/profile/answers` | `Omit<AnswerEntry, "id" \| "updatedAt" \| "usedCount" \| "source">` | 201 `AnswerEntry` |
+| PUT | `/api/profile/answers/:id` | same as POST | `AnswerEntry` |
+| DELETE | `/api/profile/answers/:id` | – | 204 |
+| POST | `/api/profile/experiences/extract` | `{ linkedinUrl?: string; documentId?: string; text?: string }` | 202 `{ taskId }` |
+| GET | `/api/profile/experiences/extract/:taskId` | – | `{ state: "running" \| "done" \| "failed"; experiences?: Experience[]; education?: ...[]; error?: string; hint?: string }` |
+| POST | `/api/profile/reset-sample` | – | `Profile` (restores the bundled sample profile + sample CV) |
+
+`PUT /api/profile` no longer accepts `answer_library` (managed via
+`/answers`); extra keys are stripped, not rejected.
+
+Extraction: uses the **draft** stage's backend/model from Settings (codex/claude
+CLI are subscription-backed, so no extra API). Order: if `linkedinUrl`, fetch the
+public page server-side (no cookies); if LinkedIn returns an auth wall, fail
+with `hint: "LinkedIn needs sign-in. Use More → Save to PDF on your profile and
+upload it, or use your CV."`. If `documentId`, extract text from the PDF/DOCX.
+Results are returned for review; the UI decides what to save.
