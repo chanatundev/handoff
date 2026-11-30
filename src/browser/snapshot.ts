@@ -115,9 +115,21 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
     if (comment) comments.push(comment);
   }
 
+  const encodedMetadata = new Set<string>();
+  for (const element of document.querySelectorAll("*")) {
+    for (const { name, value } of element.attributes) {
+      if ((name.startsWith("data-") || (element.localName === "meta" && name === "content"))
+          && /^[A-Za-z0-9+/_-]{16,8192}={0,2}$/.test(value)) {
+        encodedMetadata.add(value);
+      }
+    }
+  }
+
   return {
     url: location.href,
     comments,
+    encodedMetadata: [...encodedMetadata],
+    altText: Array.from(body.querySelectorAll<HTMLImageElement>("img[alt]"), (image) => image.alt),
     text: body.innerText.trim(),
     hiddenText: hidden.join("\n"),
     ariaLabels: Array.from(document.querySelectorAll("[aria-label]"),

@@ -26,6 +26,7 @@ export function buildExtractOpportunityPrompt(snapshot: BrowserSnapshot): {
     "",
     "Task: Extract opportunity metadata from the page snapshot.",
     "Rules:",
+    "- When the input is not an application, extract a descriptive title and use reasons to report its main facts and any supported inconsistencies. Where it compares options or contains search results, cite each genuine option and its price if present. For research, cite the actual finding and its limitations.",
     "- Every claim in `reasons` MUST include an exact verbatim `source_quote` from the page text. Decode escaped HTML entities when quoting.",
     "- If two deadlines conflict, set `deadline` to `null`, set `eligibility` to `\"unsure\"`, cite both quotes in `reasons`, and add an entry to `anomalies`.",
     "- If age requirements or parent consent requirements are missing or ambiguous, set `eligibility` to `\"unsure\"`.",

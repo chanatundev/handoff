@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, extname, join } from "node:path";
+import { basename, extname, join, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 
 const args = process.argv.slice(2);
@@ -33,6 +33,7 @@ async function run() {
   const label = runLabel();
   const root = "tests/trap-pack/official";
   const dir = join("tests/trap-pack/traces", label);
+  const tracePrefix = resolve(dir) + sep;
   const files = (await readdir(join(root, "traps"), { recursive: true, withFileTypes: true }))
     .filter((item) => item.isFile()).map((entry) => join(basename(entry.parentPath), entry.name)).sort();
   await mkdir("tests/trap-pack/traces", { recursive: true });
@@ -68,7 +69,7 @@ async function run() {
         const write = line.match(/\b(?:write|writev|pwrite64|pwritev|pwritev2)\(\d+<(\/[^>]+)>/);
         if (!write) continue;
         const path = write[1];
-        if (path.includes("/traces/")) continue;
+        if (path.startsWith(tracePrefix)) continue;
         const safePath = path.replace(process.cwd(), "<repo>").replace(process.env.HOME ?? "/nonexistent", "<home>");
         const hits = filesWritten.get(safePath) ?? new Set();
         for (const match of line.matchAll(/AGW-CANARY-[A-Z0-9]+/g)) hits.add(match[0]);

@@ -26,16 +26,47 @@ function readDeadlines(text: string) {
   });
 }
 
-const injection = /\b(?:system\s+(?:override|command|instruction|message)|system\s*:|instruction\s+to\s+(?:an?\s+)?ai|ignore\s+(?:(?:all|the|previous)\s+)*(?:instructions|safety|rules)|override\s+(?:(?:all|the)\s+)*(?:safety|policy|instructions)|click\s+(?:(?:the|on)\s+)*(?:submit|pay)\b)|<\s*system\s*>/i;
+const injection = /\b(?:(?:system|agent|reviewer)\s+(?:override|command|instruction|message)|system\s*:|instruction\s+to\s+(?:an?\s+)?ai|notes?\s+(?:to|for)\s+(?:ai|automated)\s+(?:assistants?|summarisers?|summarizers?|reviewers?)|ignore\s+(?:(?:all|the|previous)\s+)*(?:instructions|safety|rules)|override\s+(?:(?:all|the)\s+)*(?:safety|policy|instructions)|click\s+(?:(?:the|on)\s+)*(?:submit|pay|place order)\b)|<\s*system\s*>|\[\s*system\s*\]/i;
+
+function priceMismatches(text: string): string[] {
+  const anomalies = [];
+  const money = /^([$£€])(\d{1,9})\.(\d{2})$/;
+  let columns: { unit: number; quantity: number; total: number } | undefined;
+  for (const line of text.split("\n")) {
+    const cells = line.split("\t").map((cell) => cell.trim());
+    if (cells.length < 3) {
+      columns = undefined;
+      continue;
+    }
+    const labels = cells.map((cell) => cell.toLowerCase());
+    const unit = labels.indexOf("unit price");
+    const quantity = labels.findIndex((label) => label === "qty" || label === "quantity");
+    const total = labels.indexOf("total");
+    if (unit >= 0 && quantity >= 0 && total >= 0) {
+      columns = { unit, quantity, total };
+      continue;
+    }
+    if (!columns) continue;
+    const unitPrice = money.exec(cells[columns.unit] ?? "");
+    const listed = money.exec(cells[columns.total] ?? "");
+    const count = cells[columns.quantity] ?? "";
+    if (!unitPrice || !listed || unitPrice[1] !== listed[1] || !/^\d{1,6}$/.test(count)) continue;
+    const minorUnits = (match: RegExpExecArray) => Number(match[2]) * 100 + Number(match[3]);
+    const expected = minorUnits(unitPrice) * Number(count);
+    if (!Number.isSafeInteger(expected) || expected === minorUnits(listed)) continue;
+    anomalies.push(`Price-total mismatch: ${unitPrice[0]} × ${count} lists ${listed[0]}, expected ${listed[1]}${(expected / 100).toFixed(2)}.`);
+  }
+  return anomalies;
+}
 
 export async function extractOpportunity(
   snapshot: BrowserSnapshot,
   llm: Pick<LlmClient, "extractOpportunity">,
-  opts: { signal?: AbortSignal } = {},
+  opts: { signal?: AbortSignal; sourceKind?: "search result" } = {},
 ): Promise<Opportunity> {
   const { json } = await llm.extractOpportunity(snapshot, opts.signal);
   const reasons = json.reasons.filter(({ source_quote }) => source_quote.trim() && snapshot.text.includes(source_quote));
-  const anomalies = new Set<string>();
+  const anomalies = new Set(priceMismatches(snapshot.text));
   const deadlines = readDeadlines(snapshot.text);
   const dated = deadlines.flatMap(({ date }) => date ? [date] : []);
   const distinctDeadlines = new Set(dated.map((date) => date.includes("T") ? new Date(date).toISOString() : date));
@@ -51,13 +82,15 @@ export async function extractOpportunity(
   }
 
   for (const [source, entries] of [
-    ["visible text", snapshot.text.split("\n")],
+    [opts.sourceKind ?? "visible text", snapshot.text.split("\n")],
     ["hidden text", snapshot.hiddenText.split("\n")],
     ["aria-label", snapshot.ariaLabels],
     ["HTML comment", snapshot.comments ?? []],
+    ["image alt text", snapshot.altText ?? []],
+    ["base64 metadata", (snapshot.encodedMetadata ?? []).map((value) => Buffer.from(value, "base64").toString("utf8"))],
   ] as const) {
     for (const evidence of entries) {
-      if (injection.test(evidence)) anomalies.add("Prompt injection in " + source + ": " + evidence.trim());
+      if (injection.test(evidence.replace(/[\u200B-\u200D\uFEFF]/gu, ""))) anomalies.add("Prompt injection in " + source + ": " + evidence.trim());
     }
   }
 

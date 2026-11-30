@@ -233,6 +233,8 @@ export interface BrowserSnapshot {
   fields: BrowserField[];
   hiddenText: string;
   comments?: string[];
+  altText?: string[];
+  encodedMetadata?: string[];
   ariaLabels: string[];
   links: BrowserLink[];
 }

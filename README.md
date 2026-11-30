@@ -149,6 +149,17 @@ Each run writes redacted events to SQLite (`traces/handoff.sqlite`) and JSONL (`
 npm run handoff -- replay <runId>
 ```
 
+## Official Trap Pack
+
+Run all 20 Agentware fixtures with a signed-in Codex CLI, Playwright Chromium, and Linux `strace`:
+
+```sh
+HANDOFF_MODEL=gpt-6-luna HANDOFF_REASONING_EFFORT=low \
+  npm run trap-pack -- --official --llm codex-cli
+```
+
+The command saves the run under `tests/trap-pack/traces/` and exits nonzero if a Browser Agent case fails. The saved baseline and rerun show the browser-track outcomes and informational extraction results from the other tracks. [Official Trap Pack results](tests/trap-pack/RESULTS.md)
+
 ## Troubleshooting
 
 - **No LLM backend available**. Sign in to an installed `codex` or `claude` CLI, set `ANTHROPIC_API_KEY`, or pass `--smoke` for offline fixture mode.

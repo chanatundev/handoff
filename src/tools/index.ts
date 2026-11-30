@@ -239,7 +239,7 @@ export function createToolRegistry({
               const snapshot = await worker.snapshot(active);
               if (source.searchResult !== undefined) {
                 // A search response is external content, just like the page snapshot.
-                snapshot.text = JSON.stringify(source.searchResult);
+                snapshot.text = JSON.stringify(source.searchResult, null, 2);
               }
               // Validate the observed URL before sending page data to the LLM.
               const extractCall = { ...call, tool: "extractOpportunity", step: step + 1, input: { url: snapshot.url } };
@@ -253,7 +253,7 @@ export function createToolRegistry({
                     });
                     return response;
                   },
-                }, { signal: extractSignal });
+                }, { signal: extractSignal, sourceKind: source.searchResult === undefined ? undefined : "search result" });
               }, active);
               if (!("value" in extracted)) throw new Error(extracted.decision.reason);
               session.screenshot = await worker.screenshot(step, active);
