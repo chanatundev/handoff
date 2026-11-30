@@ -38,7 +38,7 @@ function verifiedBoards(skip: Set<string>): Source[] {
     return [];
   }
   return boards.filter(board => !skip.has(board.id) && !skip.has(`${board.kind}:${board.target}`)).map(board => ({
-    ...board, builtin: true, enabled: false, keywords: ["intern", "new grad", "software"],
+    ...board, builtin: true, enabled: true, keywords: ["intern", "new grad", "software"],
   }));
 }
 
@@ -57,7 +57,7 @@ function coreSources(): Source[] {
     ["web-search-software-engineer-intern", "Web search: software engineer intern", "search", "software engineer intern", "https://keenable.ai/"],
   ].map(([id, name, kind, target, url]) => ({
     id, name, kind: sourceSchema.shape.kind.parse(kind), target, url, builtin: true,
-    enabled: kind === "mock", keywords: kind === "mock" || kind === "search" ? [] : ["intern", "new grad", "software"],
+    enabled: true, keywords: kind === "mock" || kind === "search" ? [] : ["intern", "new grad", "software"],
   }));
 }
 

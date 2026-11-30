@@ -81,7 +81,9 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
   const profile = stored?.profile ?? Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
   const configured = !demoMode && existsSync(".handoff/sources.json") ? sourceStore(".handoff").list() : configuredSources();
   let sources: NonNullable<Parameters<typeof createToolRegistry>[0]["sources"]> = configured
-    .filter(({ id, enabled }) => enabled && (!options.source || id === options.source));
+    // Without --source the CLI runs only the local demo portals; real boards run from
+    // `handoff serve` (dashboard or schedule) or with an explicit --source.
+    .filter(({ id, enabled, kind }) => enabled && (options.source ? id === options.source : kind === "mock"));
   if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
 
   const { selectLlmBackend } = await import("./llm/client.js");

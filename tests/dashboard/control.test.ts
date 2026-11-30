@@ -184,10 +184,12 @@ test("lists disabled official boards, validates source targets, filters postings
   const auth = { "X-Handoff-Token": token };
   const builtins = (await http.get("/api/sources").expect(200)).body;
   expect(builtins.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind)).length).toBeGreaterThan(100);
-  expect(builtins.filter(source => source.enabled).map(source => source.kind)).toEqual(["mock", "mock"]);
+  expect(builtins.every(source => source.enabled)).toBe(true);
   expect(boardFetch).not.toHaveBeenCalled();
   await http.delete("/api/sources/palantir").set(auth).expect(400);
+  await http.put("/api/sources/palantir").set(auth).send({ enabled: false }).expect(200);
   await http.post("/api/jobs").set(auth).send({ sources: ["palantir"] }).expect(400);
+  await http.put("/api/sources/palantir").set(auth).send({ enabled: true }).expect(200);
   const input = { name: "Acme Labs", kind: "lever", target: "acme", url: "https://jobs.lever.co/acme", enabled: true, keywords: ["intern"] };
   await http.post("/api/sources").set(auth).send({ ...input, target: "../x" }).expect(400);
   const { body: source } = await http.post("/api/sources").set(auth).send(input).expect(201);
@@ -261,7 +263,7 @@ test("creates, updates, and deletes search sources with bounded keyword targets"
   const { http, token } = await setup();
   const auth = { "X-Handoff-Token": token };
   const builtins = (await http.get("/api/sources").expect(200)).body;
-  expect(builtins).toContainEqual(expect.objectContaining({ kind: "search", builtin: true, enabled: false }));
+  expect(builtins).toContainEqual(expect.objectContaining({ kind: "search", builtin: true, enabled: true }));
   for (const target of ["  ", "x".repeat(121)]) {
     await http.post("/api/sources").set(auth).send({ ...searchInput, target }).expect(400);
   }
@@ -322,11 +324,11 @@ test("reports a clear reason if keyless search is unavailable", async () => {
   expect(recovered).not.toHaveProperty("searchReason");
 });
 
-test("ships the verified job boards as disabled builtin sources", async () => {
+test("ships the verified job boards as enabled builtin sources", async () => {
   const { http } = await setup();
   const sources = (await http.get("/api/sources").expect(200)).body as { id: string; kind: string; enabled: boolean; builtin: boolean }[];
   const boards = sources.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind));
   expect(boards.length).toBeGreaterThan(100);
   expect(new Set(sources.map(source => source.id)).size).toBe(sources.length);
-  expect(boards.every(board => board.builtin && !board.enabled)).toBe(true);
+  expect(boards.every(board => board.builtin && board.enabled)).toBe(true);
 });
