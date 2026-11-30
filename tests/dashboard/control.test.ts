@@ -84,6 +84,16 @@ test("queues above the concurrency cap and kills one run or the entire queue", a
   expect(run).toHaveBeenCalledTimes(2);
 });
 
+test("serves PDF documents inline for preview and as attachments otherwise", async () => {
+  const { http } = await setup();
+  const [doc] = (await http.get("/api/profile").expect(200)).body.documents;
+  const inline = await http.get(`/api/profile/documents/${doc.id}?inline=1`).expect(200);
+  expect(inline.headers["content-type"]).toContain("application/pdf");
+  expect(inline.headers["content-disposition"]).toBe("inline");
+  const download = await http.get(`/api/profile/documents/${doc.id}`).expect(200);
+  expect(download.headers["content-disposition"]).toContain("attachment");
+});
+
 test("edits profile data and stores validated documents under random IDs", async () => {
   const { http, token, dir } = await setup();
   const { documents, ...profile } = (await http.get("/api/profile").expect(200)).body;

@@ -186,6 +186,17 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     const file = profile.get(req.params.id);
     if (!file) return res.status(404).json({ error: "document not found" });
     res.set({ "X-Content-Type-Options": "nosniff", "Cache-Control": "no-store" });
+    const previewable = ["application/pdf", "image/png", "image/jpeg"].includes(file.doc.mime);
+    if (req.query.inline === "1" && previewable) {
+      // Inline preview for the dashboard. Images get a sandbox CSP; Chrome refuses to
+      // render PDFs in a sandboxed document, and its PDF viewer runs no page scripts anyway.
+      res.set("Content-Disposition", "inline");
+      if (file.doc.mime !== "application/pdf") res.set("Content-Security-Policy", "sandbox");
+      res.type(file.doc.mime);
+      return res.sendFile(file.path, error => {
+        if (error) next(error);
+      });
+    }
     res.download(file.path, file.doc.filename, error => {
       if (error) next(error);
     });
