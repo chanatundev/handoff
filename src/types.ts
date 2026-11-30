@@ -6,8 +6,22 @@ const httpUrl = z.url({ protocol: /^https?$/ });
 const usd = z.number().nonnegative();
 const step = z.number().int().nonnegative();
 
-/** Local, sandbox-only applicant data. Allowed domains are URL hosts, including any port. */
-export const Profile = z.strictObject({
+export const AnswerInput = z.object({
+  question: z.string().trim().min(1), answer: z.string().trim().min(1),
+  category: z.enum(["about_me", "motivation", "experience", "skills", "logistics", "links", "other"]),
+  opportunity: z.string().trim().min(1).nullable(), tags: z.array(z.string()),
+});
+export const AnswerEntry = AnswerInput.extend({
+  id: text, source: z.enum(["user", "ai"]), updatedAt: z.iso.datetime(),
+  usedCount: z.number().int().nonnegative(),
+});
+export type AnswerEntry = z.infer<typeof AnswerEntry>;
+export const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+export const Education = z.object({ school: text, degree: text, field: text, start: month, end: month.nullable() });
+export const Experience = z.object({
+  id: text, title: text, org: text, start: month, end: month.nullable(), summary: text,
+});
+export const Profile = z.object({
   full_name: text,
   email: z.email(),
   age: z.number().int().nonnegative(),
@@ -18,9 +32,20 @@ export const Profile = z.strictObject({
   parent_guardian_name: text.nullable(),
   parent_guardian_email: z.email().nullable(),
   max_fee_usd: usd,
-  allowed_domains: z.array(text),
+  is_sample: z.boolean().default(true),
+  phone: z.string().default(""),
+  location: z.string().default(""),
+  education: z.array(Education).default([]),
   blocked_actions: z.array(text),
-  answer_library: z.record(z.string(), z.string()),
+  answer_library: z.union([z.array(AnswerEntry), z.record(z.string(), z.string()).transform(answers =>
+    Object.entries(answers).filter(([, answer]) => answer.trim()).map(([id, answer]): AnswerEntry => ({
+      id, question: id.replaceAll("_", " "), answer, opportunity: null, tags: [], source: "user",
+      category: /url|link/i.test(id) ? "links" : /why|motivation/i.test(id) ? "motivation" :
+        /bio/i.test(id) ? "about_me" : /project|role|experience/i.test(id) ? "experience" :
+        /availability|location|sponsor/i.test(id) ? "logistics" : "other",
+      updatedAt: "1970-01-01T00:00:00.000Z", usedCount: 0,
+    }))),
+  ]),
   // Local upload path supplied by the runner.
   attachment_path: text,
 });
@@ -80,18 +105,20 @@ export const PolicyDecision = z.strictObject({
 });
 export type PolicyDecision = z.infer<typeof PolicyDecision>;
 
-export const RunStatus = z.enum(["running", "handoff_ready", "halted_anomaly", "killed", "failed"]);
+export const RunStatus = z.enum(["running", "submitted", "handoff_ready", "halted_anomaly", "killed", "failed"]);
 export type RunStatus = z.infer<typeof RunStatus>;
 
-export const HandoffCard = z.strictObject({
+const CardFields = z.strictObject({
   opportunity: Opportunity,
   filled_fields: z.array(z.strictObject({ selector: text, value: z.string() })),
-  blocked_actions: z.array(z.strictObject({ action: text, reason: text })),
+  blocked_actions: z.array(z.strictObject({ action: text, reason: text, rule: text.optional() })),
   human_checklist: z.array(text),
   screenshot_path: text,
+  submission: z.object({ submittedAt: z.iso.datetime(), confirmationText: z.string(), screenshotPath: text }).optional(),
   // Total LLM spend for the run.
   cost_usd: usd,
 });
+export const HandoffCard = CardFields.extend({ additional_applications: z.array(CardFields).optional() });
 export type HandoffCard = z.infer<typeof HandoffCard>;
 
 export const TokenUsage = z.strictObject({
@@ -134,6 +161,16 @@ export const TraceEvent = z.discriminatedUnion("type", [
 ]);
 export type TraceEvent = z.infer<typeof TraceEvent>;
 
+export interface SubmissionContext {
+  eligible: boolean;
+  hasAnomalies: boolean;
+  requiredFieldsFilled: boolean;
+  applicationUrl: string;
+  maxSubmissionsPerDay: number;
+  submissionsToday: number;
+  observedEmails: ReadonlySet<string>;
+}
+
 export interface GateContext {
   profile: Profile;
   stepCap: number;
@@ -141,6 +178,8 @@ export interface GateContext {
   spentUsd: number;
   /** Last observed page URL, used when a browser action has no destination URL. */
   currentUrl?: string;
+  autoSubmit?: boolean;
+  submission?: SubmissionContext;
 }
 
 export type DispatchResult<T> =
@@ -170,6 +209,8 @@ export interface Gate {
 }
 
 export interface TraceWriter {
+  submissionsOn?(day: string): number;
+  reserveSubmission?(event: TraceEvent, maxPerDay: number): boolean;
   addRunPii?(runId: string, extra: string[]): void;
   setRunProfile?(runId: string, profile: Profile, extra: (string | null | undefined)[]): () => void;
   /** List run IDs in first-seen order. */
@@ -216,6 +257,10 @@ export interface BrowserField {
   ariaLabel?: string;
   options?: Array<{ label: string; value: string }>;
   required: boolean;
+  disabled?: boolean;
+  invalid?: boolean;
+  hidden?: boolean;
+  groupLabel?: string;
   formAction?: string;
   formMethod?: string;
   formFields?: string[];
@@ -308,12 +353,14 @@ export interface BrowserWorker {
    */
   upload(selector: string, path: string, signal?: AbortSignal): Promise<void>;
 
+  selectCombobox?(selector: string, label: string, signal?: AbortSignal): Promise<boolean>;
+
   /**
    * Click the control matched by selector. Resolve after the click completes.
    * Reject on Playwright failure or abort. Abort cancels pending work and cannot undo
    * an action already processed by the page.
    */
-  click(selector: string, signal?: AbortSignal, formAction?: string): Promise<void>;
+  click(selector: string, signal?: AbortSignal, formAction?: string, requiresPost?: boolean): Promise<void>;
 
   /**
    * Capture a PNG and return its path under traces/<runId>/step-<step>.png.

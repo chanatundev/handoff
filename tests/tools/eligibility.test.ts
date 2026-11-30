@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import profile from "../../fixtures/profile.json";
+import profile from "../../tests/fixtures/legacy-profile.json";
 import fixture from "../../fixtures/llm-smoke/triangle-youth-ai-extract.json";
 import { checkEligibility, parseEligibilityCriteria } from "../../src/tools/eligibility.js";
 import { Opportunity } from "../../src/types.js";

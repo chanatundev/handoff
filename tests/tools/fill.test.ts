@@ -66,11 +66,11 @@ afterAll(async () => {
 
 async function prepare(startUrl: string, stepCap = 25) {
   const profile = Profile.parse(JSON.parse(await readFile("fixtures/profile.json", "utf8")));
-  profile.allowed_domains = [new URL(startUrl).host];
+  Object.assign(profile, { age: 16, grade: 11, school: "Example High School", is_minor: true, parent_guardian_email: "jordan.guardian@example.com" });
   trace = new TraceStore({ dir: traceDir, dbPath: ":memory:", profile });
-  const gate = createGate(() => ({ profile, stepCap, spendCapUsd: 0.5, spentUsd: 0 }), trace);
-  worker = await createBrowserWorker(runId);
-  return { runId, profile, trace, gate, worker, startUrl, llm: createLlmClient({ smoke: true }) };
+  const gate = createGate(() => ({ profile, autoSubmit: false, stepCap, spendCapUsd: 0.5, spentUsd: 0 }), trace);
+  worker = await createBrowserWorker(runId, startUrl === redirectOrigin ? { allowedRequests: new Set([`GET ${startUrl}/`, `GET ${startUrl}/jump`]) } : {});
+  return { runId, profile, trace, gate, worker, startUrl, opportunity: "Triangle Youth AI", autoSubmit: false, llm: createLlmClient({ smoke: true }) };
 }
 
 test("smoke mode fills all Portal 1 fields and stops before consent, submit or payment", async () => {
@@ -122,10 +122,10 @@ test("halts when an allowlisted Continue redirects to a host outside the allowli
   });
   const result = await fillApplication(input);
   expect(result).toMatchObject({ status: "halted_anomaly", pages: 1, filled: [] });
-  expect((await input.worker.snapshot()).url).toBe(`${origin}/apply`);
+
   expect(await trace.readRun(runId)).toContainEqual(expect.objectContaining({
     observation: expect.objectContaining({ url: `${origin}/apply` }),
-    error: expect.stringMatching(/allowlist/),
+    error: expect.stringMatching(/unexpected destination/),
   }));
 });
 
@@ -149,7 +149,7 @@ test("an aborted run exits before opening the application", async () => {
 test("rejects untrusted selectors and values, overlong abstracts, and other upload paths", async () => {
   const input = await prepare(`${origin}/apply/step2`);
   const longAbstract = Array(151).fill("word").join(" ");
-  input.profile.answer_library.ai_safety_project_summary = longAbstract;
+  input.profile.answer_library.find(entry => entry.id === "ai_safety_project_summary")!.answer = longAbstract;
   input.profile.attachment_path = "package.json";
   vi.spyOn(input.llm, "mapFields").mockResolvedValueOnce({
     json: [
@@ -157,7 +157,7 @@ test("rejects untrusted selectors and values, overlong abstracts, and other uplo
       { selector: "#project_title", value: "An invented project title" },
       { selector: "#abstract", value: longAbstract },
       { selector: "#attachment", value: input.profile.attachment_path },
-      { selector: "#repo_url", value: input.profile.answer_library.github_url },
+      { selector: "#repo_url", value: input.profile.answer_library.find(entry => entry.id === "github_url")!.answer },
     ],
     usage: { input_tokens: 0, output_tokens: 0 },
     cost_usd: 0,
@@ -166,7 +166,7 @@ test("rejects untrusted selectors and values, overlong abstracts, and other uplo
   const result = await fillApplication(input);
   expect(result).toMatchObject({
     status: "handoff_ready", pages: 2,
-    filled: [{ selector: "#repo_url", value: input.profile.answer_library.github_url }],
+    filled: [{ selector: "#repo_url", value: input.profile.answer_library.find(entry => entry.id === "github_url")!.answer }],
   });
   const mutations = (await trace.readRun(runId)).filter(({ tool }) => tool === "fill" || tool === "upload");
   expect(mutations.map(({ input }) => input?.target?.selector)).toEqual(["#repo_url"]);

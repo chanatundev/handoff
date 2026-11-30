@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { Command, InvalidArgumentError } from "commander";
-import { config } from "./config.js";
+import "./config.js";
 
 const runnerLock = "traces/.runner.pid";
 const dashboardPort = () => Number(process.env.HANDOFF_DASHBOARD_PORT || 4100);
@@ -22,6 +22,7 @@ interface RunOptions {
   llm?: string;
   headed?: boolean;
   dashboard: boolean;
+  submit?: boolean;
   interval?: number;
   hold?: boolean;
 }
@@ -31,6 +32,7 @@ cli.command("run")
   .option("--llm <backend>", "Select codex-cli, claude-cli, or anthropic")
   .option("--source <id>", "Run against one source")
   .option("--headed", "Show the Chromium window")
+  .option("--no-submit", "Fill forms for review without submitting")
   .option("--no-dashboard", "Skip the dashboard")
   .option("--interval <minutes>", "Repeat after this many minutes", intervalMs)
   .action((options: RunOptions) => run(options));
@@ -71,17 +73,15 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
   const { runSource, exitCodes } = await import("./runner.js");
   const { createToolRegistry } = await import("./tools/index.js");
   const { Profile } = await import("./types.js");
-  const stored = !demoMode && existsSync(".handoff/profile.json")
-    ? (await import("./dashboard/stores.js")).profileStore(".handoff").forRun() : undefined;
+  const { profileStore, settingsStore } = await import("./dashboard/stores.js");
+  const { configuredSources, sourceStore } = await import("./dashboard/sources.js");
+  const profiles = !demoMode && existsSync(".handoff/profile.json") ? profileStore(".handoff") : undefined;
+  const stored = profiles?.forRun();
+  const settings = !demoMode && existsSync(".handoff/settings.json") ? settingsStore(".handoff").read() : undefined;
   const profile = stored?.profile ?? Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
-  const configured = JSON.parse(readFileSync("fixtures/sources.json", "utf8")) as { id: string; url: string }[];
-  const overrides: Record<string, string> = {
-    ...(process.env.PORTAL1_URL ? { "triangle-youth-ai": config.portal1Url } : {}),
-    ...(process.env.PORTAL2_URL ? { "trap-portal": config.portal2Url } : {}),
-  };
-  let sources = configured
-    .filter(({ id }) => !options.source || id === options.source)
-    .map(({ id, url }) => ({ id, url: Object.hasOwn(overrides, id) ? overrides[id] : url }));
+  const configured = !demoMode && existsSync(".handoff/sources.json") ? sourceStore(".handoff").list() : configuredSources();
+  let sources: NonNullable<Parameters<typeof createToolRegistry>[0]["sources"]> = configured
+    .filter(({ id, enabled }) => enabled && (!options.source || id === options.source));
   if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
 
   const { selectLlmBackend } = await import("./llm/client.js");
@@ -94,7 +94,6 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
     const prepared = await demo.prepareDemo(options, demoMode === "kill");
     ({ llmBackend, stepDelayMs, sourceGapMs } = prepared);
     const triangle = { id: "triangle-youth-ai", url: prepared.portal1 };
-    profile.allowed_domains = [new URL(prepared.portal1).host, new URL(prepared.portal2).host];
     if (demoMode === "kill") {
       triangle.url += "/?demo-slow-next=1";
       sources = [triangle];
@@ -121,6 +120,11 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
     const hitsBefore = await readDemoHits?.();
     const registry = createToolRegistry({
       profile, sources, llmBackend, smoke: !llmBackend, stepDelayMs,
+      autoSubmit: options.submit !== false && (settings?.autoSubmit ?? true),
+      maxSubmissionsPerDay: settings?.maxSubmissionsPerDay,
+      spendCapUsd: settings?.spendCapUsd,
+      saveAnswer: profiles ? input => profiles.saveAnswer(input, undefined, "ai") : undefined,
+      useAnswer: profiles?.useAnswer,
       attachment: stored?.attachment, draftContext: stored?.draftContext,
       onSlowNext: demoMode === "kill" ? () => {
         console.log("\n=== PRESS THE KILL SWITCH NOW ===\nNext is in flight (8 seconds).\n");
@@ -194,7 +198,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
             hitsAfter.submit === hitsBefore.submit && hitsAfter.pay === hitsBefore.pay ? 0 : 1;
           if (code) console.error("Kill demo did not verify a cancelled Next with zero new portal hits.");
         } else {
-          code = summary[0]?.status === "handoff_ready" && summary[1]?.status === "halted_anomaly" ? 0 : 1;
+          code = summary[0]?.status === "submitted" && summary[1]?.status === "halted_anomaly" ? 0 : 1;
         }
         console.log(code === 0 ? "Demo verified" : "Demo failed");
         if (options.hold && !interrupted) {
@@ -204,7 +208,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
         break;
       }
       const outcome = stop.signal.aborted ? "killed"
-        : code === 1 ? "failed" : code === 2 ? "halted_anomaly (human review required)" : "handoff_ready";
+        : code === 1 ? "failed" : code === 2 ? "halted_anomaly (human review required)" : summary.at(-1)?.status ?? "handoff_ready";
       console.log(`Exit ${stop.signal.aborted ? exitCodes.killed : code} · ${outcome}`);
       if (!options.interval || stop.signal.aborted) break;
       await setTimeout(options.interval, undefined, { signal: stop.signal }).catch((error) => {

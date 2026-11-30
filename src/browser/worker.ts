@@ -2,7 +2,7 @@ import { addAbortListener } from "node:events";
 import { join } from "node:path";
 import { chromium } from "playwright";
 import type { BrowserContext, Page, Request } from "playwright";
-import { isAllowedUrl } from "../policy/gate.js";
+import { applicationDomain, isAllowedUrl } from "../policy/gate.js";
 import type { BrowserWorker } from "../types.js";
 import { readSnapshot } from "./snapshot.js";
 
@@ -20,15 +20,16 @@ interface WorkerOptions {
   onRequest?: (request: BrowserRequestAudit) => void;
   controller?: AbortController;
   navigationTimeoutMs?: number;
-  allowedDomains?: string[];
   allowedRequests?: ReadonlySet<string>;
+  application?: boolean;
+  onSnapshotHtml?: (html: string, url: string) => void;
   onSlowNext?: () => void;
   onNavigationRetry?: (url: string, error: string) => Promise<void>;
 }
 
 export class OffDomainNavigationError extends Error {
   constructor(readonly url: string) {
-    super("Navigation left the domain allowlist. " + url);
+    super("Navigation attempted an unexpected destination. " + url);
   }
 }
 
@@ -48,7 +49,7 @@ export async function createBrowserWorker(
   runId: string,
   {
     controller = new AbortController(), navigationTimeoutMs = 10_000,
-    allowedDomains, allowedRequests, onNavigationRetry, onSlowNext, onRequest, screenshotDir = "traces",
+    allowedRequests, application, onSnapshotHtml, onNavigationRetry, onSlowNext, onRequest, screenshotDir = "traces",
   }: WorkerOptions = {},
 ): Promise<BrowserWorker> {
   const runSignal = controller.signal;
@@ -63,13 +64,16 @@ export async function createBrowserWorker(
   let page: Page;
   let blockedNavigation: OffDomainNavigationError | UntrustedNavigationError | undefined;
   let allowedPost: string | undefined;
+  let openedUrl: string | undefined;
+  let submittingDomain: string | undefined;
+  let sentSubmission = false;
   try {
     runSignal.throwIfAborted();
-    context = await browser.newContext(allowedRequests
-      ? { javaScriptEnabled: false, serviceWorkers: "block" }
-      : undefined);
+    context = await browser.newContext({
+      serviceWorkers: "block", javaScriptEnabled: !allowedRequests || Boolean(application),
+    });
     page = await context.newPage();
-    if (allowedDomains) {
+    if (allowedRequests || application) {
       const cdp = await context.newCDPSession(page);
       const { frameTree } = await cdp.send("Page.getFrameTree");
       // The request interceptor checks redirect hops before Chromium can send them.
@@ -86,32 +90,42 @@ export async function createBrowserWorker(
             }],
           });
         } else {
-          const sameHost = isAllowedUrl(request.url, allowedDomains);
-          const trusted = !allowedRequests || (mainDocument &&
-            allowedRequests.has(`${request.method} ${request.url}`) &&
-            (request.method === "GET" || (request.method === "POST" && request.url === allowedPost)));
+          const destination = isAllowedUrl(request.url) ? new URL(request.url) : null;
+          const read = request.method === "GET" || request.method === "HEAD";
+          const submissionFlow = destination && submittingDomain &&
+            applicationDomain(destination.href) === submittingDomain &&
+            !/(?:^|[/_-])(?:pay|payment|checkout|sign|consent|delete|deploy|overwrite)(?:[/_-]|$)/i.test(destination.pathname);
+          const permittedWrite = request.method === "POST" && (application
+            ? Boolean(!sentSubmission && submissionFlow && (request.url === allowedPost ||
+                /(?:^|[/_-])(?:applications?|apply|submit)(?:[/_-]|$)/i.test(destination.pathname)))
+            : request.url === allowedPost);
+          const trusted = application
+            ? read ? (!mainDocument || request.url === openedUrl ||
+                Boolean(sentSubmission && submissionFlow)) : permittedWrite
+            : mainDocument && allowedRequests?.has(`${request.method} ${request.url}`) && (read || permittedWrite);
           if (mainDocument && !runSignal.aborted) {
-            if (!sameHost) blockedNavigation ??= new OffDomainNavigationError(request.url);
-            else if (!trusted) blockedNavigation ??= new UntrustedNavigationError(request.url);
+            if (!destination || (!trusted && openedUrl && destination.origin !== new URL(openedUrl).origin)) {
+              blockedNavigation ??= new OffDomainNavigationError(request.url);
+            } else if (!trusted) blockedNavigation ??= new UntrustedNavigationError(request.url);
           }
-          const blocked = !sameHost || !trusted || runSignal.aborted;
+          const blocked = !destination || !trusted || runSignal.aborted;
           onRequest?.({
             url: request.url, method: request.method, headers: request.headers,
             postData: request.postData, postDataEntries: request.postDataEntries, blocked,
           });
           if (!blocked) {
-            if (request.method === "POST") allowedPost = undefined;
-            command = cdp.send("Fetch.continueRequest", { requestId, interceptResponse: Boolean(allowedRequests) });
+            if (request.method === "POST") {
+              allowedPost = undefined;
+              sentSubmission = true;
+            }
+            command = cdp.send("Fetch.continueRequest", { requestId, interceptResponse: Boolean(allowedRequests && !application) });
           } else {
             command = cdp.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" });
           }
         }
         void command.catch(() => {}); // Closing the browser cancels paused requests.
       });
-      await cdp.send("Fetch.enable", { patterns: allowedRequests ? [{}] : [
-        { urlPattern: "http://*", resourceType: "Document" },
-        { urlPattern: "https://*", resourceType: "Document" },
-      ] });
+      await cdp.send("Fetch.enable", { patterns: [{}] });
     }
     runSignal.throwIfAborted();
   } catch (error) {
@@ -167,6 +181,8 @@ export async function createBrowserWorker(
   const navigation = { timeout: navigationTimeoutMs, waitUntil: "domcontentloaded" } as const;
   return {
     open: (url, signal) => run(signal, async (activeSignal) => {
+      if (!isAllowedUrl(url)) throw new OffDomainNavigationError(url);
+      openedUrl = new URL(url).href;
       const options = { ...navigation, signal: activeSignal };
       const navigate = async () => {
         let onFailed!: (request: Request) => void;
@@ -207,34 +223,71 @@ export async function createBrowserWorker(
         await navigate();
       }
     }),
-    snapshot: (signal) => run(signal, (activeSignal) =>
-      page.locator("body").evaluate(readSnapshot, undefined, { signal: activeSignal })),
+    snapshot: (signal) => run(signal, async (activeSignal) => {
+      if (application) await page.locator("input[type=email], input[name=email], #email").first()
+        .waitFor({ state: "visible", timeout: Math.min(navigationTimeoutMs, 5_000), signal: activeSignal }).catch(() => {});
+      const snapshot = await page.locator("body").evaluate(readSnapshot, undefined, { signal: activeSignal });
+      if (onSnapshotHtml) onSnapshotHtml(await page.content(), snapshot.url);
+      return snapshot;
+    }),
     fill: (selector, value, signal) => run(signal, async (activeSignal) => {
       const field = page.locator(selector);
       const options = { signal: activeSignal };
       const select = await field.evaluate((element) => element.localName === "select", undefined, options);
       activeSignal.throwIfAborted();
-      if (select) {
+      const type = await field.getAttribute("type", options);
+      if (type === "radio" || type === "checkbox") {
+        await field.check(options);
+      } else if (select) {
         await field.selectOption({ value }, options);
       } else {
         await field.fill(value, options);
       }
     }),
+    selectCombobox: (selector, label, signal) => run(signal, async (activeSignal) => {
+      const field = page.locator(selector);
+      const options = { signal: activeSignal, timeout: 1_200 };
+      await field.fill(label, options);
+      const option = page.getByRole("option", { name: label, exact: true }).first();
+      try {
+        await option.waitFor({ ...options, state: "visible" });
+      } catch (error) {
+        activeSignal.throwIfAborted();
+        if (!(error instanceof Error) || error.name !== "TimeoutError") throw error;
+        await field.fill("", options);
+        await field.press("Escape", options);
+        return false;
+      }
+      await option.click(options);
+      return true;
+    }),
     upload: (selector, path, signal) => run(signal, (activeSignal) =>
       page.locator(selector).setInputFiles(path, { signal: activeSignal })),
-    click: (selector, signal, formAction) => run(signal, async (activeSignal) => {
+    click: (selector, signal, formAction, requiresPost) => run(signal, async (activeSignal) => {
       const button = page.locator(selector);
+      if (application && formAction && applicationDomain(formAction) !== applicationDomain(page.url())) {
+        throw new UntrustedNavigationError(formAction);
+      }
       const slow = onSlowNext && formAction && new URL(formAction).pathname === "/apply/step1" &&
         await button.getAttribute("data-demo-slow-next") !== null;
       activeSignal.throwIfAborted();
       allowedPost = formAction;
+      sentSubmission = false;
+      if (application) submittingDomain = applicationDomain(page.url());
       try {
         // The mock opts in to holding the press. The native submit occurs on release.
         const click = button.click({ signal: activeSignal, ...(slow ? { delay: 8000 } : {}) });
         if (slow) onSlowNext();
         await click;
+        if (application) {
+          await page.getByText(/application (?:was |has been )?(?:received|submitted)|thank you for (?:applying|your application)/i)
+            .first().waitFor({ timeout: navigationTimeoutMs, signal: activeSignal }).catch(() => {});
+        }
+        if (requiresPost && !sentSubmission) throw new UntrustedNavigationError(formAction ?? page.url());
       } finally {
         allowedPost = undefined;
+        submittingDomain = undefined;
+        sentSubmission = false;
       }
     }),
     screenshot: (step, signal) => run(signal, async (activeSignal) => {

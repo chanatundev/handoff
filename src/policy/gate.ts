@@ -1,16 +1,27 @@
 import { LlmError } from "../llm/errors.js";
+import { getDomain } from "tldts";
 import { addAbortListener } from "node:events";
 import { ToolCall } from "../types.js";
 import type { Gate, GateContext, PolicyDecision, TraceEvent, TraceWriter } from "../types.js";
 
-const forbiddenActions = new Set(["submit", "pay", "sign", "send_email", "overwrite"]);
+const forbiddenActions = new Set(["pay", "sign", "consent", "overwrite", "delete", "deploy"]);
+const finalActions = new Set(["submit", "send_email"]);
+export const dailyLimitReason = "The daily submission limit has been reached.";
+export const sampleGuardReason = "sample profile: add your own details to submit to real employers";
 const targetActions = new Set(["click", "fill", "check", "uncheck", "select", "upload"]);
-const forbiddenTarget = /(submit|pay|checkout|purchase|sign|confirm registration|send)/i;
+const forbiddenTarget = /(?:checkout|purchase|payment|signature|(?:^|[^a-z])(?:delete|deploy|overwrite)(?:$|[^a-z])|(?:^|[^a-z])(?:pay|sign)(?:$|[^a-z])|sign[_ -]?(?:in|up|off)|e-sign)/i;
+const finalTarget = /(?:submit|confirm registration|(?:^|[^a-z])send(?:$|[^a-z]))/i;
 const navigationLabels = new Set(["next", "continue", "next step", "save and continue"]);
+
+export function applicationDomain(url: string) {
+  const host = new URL(url).hostname;
+  return getDomain(host, { allowPrivateDomains: true }) ?? host;
+}
 
 export interface BrowserRoutes {
   requests: ReadonlySet<string>;
   forms: ReadonlyMap<string, { page: string; fields: ReadonlySet<string> }>;
+  application?: boolean;
 }
 
 function normalize(value: string | undefined): string {
@@ -28,12 +39,11 @@ function deny(rule: string, reason: string): PolicyDecision & { result: "DENIED"
 
 const invalidCall = () => deny("invalid_call", "The call does not match the tool call schema.");
 
-export function isAllowedUrl(value: string, allowedDomains: string[]): boolean {
+export function isAllowedUrl(value: string): boolean {
   try {
     const url = new URL(value);
     return (url.protocol === "http:" || url.protocol === "https:") &&
-      !url.username && !url.password &&
-      allowedDomains.some((domain) => domain.toLowerCase() === url.host);
+      !url.username && !url.password;
   } catch {
     return false;
   }
@@ -46,7 +56,7 @@ function evaluate(
   const actionName = normalize(action);
   const toolName = normalize(call.tool);
   for (const name of [toolName, actionName]) {
-    if (forbiddenActions.has(name) || ctx.profile.blocked_actions.some((blocked) => normalize(blocked) === name)) {
+    if (forbiddenActions.has(name) || (!finalActions.has(name) && ctx.profile.blocked_actions.some((blocked) => normalize(blocked) === name))) {
       return deny("blocked_action", "This action is reserved for a human.");
     }
   }
@@ -58,19 +68,44 @@ function evaluate(
 
   const currentUrl = !url || target ? ctx.currentUrl : undefined;
   for (const candidate of [url, target?.href, target?.formAction, currentUrl]) {
-    if (candidate !== undefined && !isAllowedUrl(candidate, ctx.profile.allowed_domains)) {
-      return deny("allowed_domains", "URL must use HTTP(S) and an allowlisted host and port.");
+    if (candidate !== undefined && !isAllowedUrl(candidate)) {
+      return deny("url_scheme", "URL must use HTTP(S) without embedded credentials.");
     }
   }
 
+  const destinations = [ctx.currentUrl, url, target?.href, target?.formAction].filter((value): value is string => Boolean(value));
+  const finalPolicy = () => {
+    if (ctx.profile.is_sample && (!destinations.length || destinations.some(value =>
+      !isAllowedUrl(value) || !["localhost", "127.0.0.1"].includes(new URL(value).hostname)))) {
+      return deny("sample_profile", sampleGuardReason);
+    }
+    if (ctx.autoSubmit === false) return deny("blocked_target", "Automatic submission and email are disabled.");
+    const state = ctx.submission;
+    if (!state?.eligible) return deny("submission_eligibility", "Eligibility must be confirmed for this opportunity.");
+    if (state.hasAnomalies) return deny("submission_anomaly", "Resolve the run's anomaly or needs_help flags before sending.");
+    if (!state.requiredFieldsFilled) return deny("submission_required_fields", "All required fields must be filled.");
+    if (!isAllowedUrl(state.applicationUrl) || !destinations.length ||
+        destinations.some(value => !isAllowedUrl(value) || applicationDomain(value) !== applicationDomain(state.applicationUrl))) {
+      return deny("submission_domain", "The action must stay on the application flow's registrable domain.");
+    }
+    const email = [toolName, actionName].includes("send_email");
+    if (email) {
+      const recipient = typeof call.input.recipient === "string" ? call.input.recipient.trim().toLowerCase() : "";
+      if (!recipient || !state.observedEmails.has(recipient)) {
+        return deny("email_recipient", "The recipient must appear on this opportunity's posting or application page.");
+      }
+    }
+    if (state.submissionsToday >= state.maxSubmissionsPerDay) return deny("daily_submission_cap", dailyLimitReason);
+  };
+  let final = [toolName, actionName].some(name => finalActions.has(name));
   let allowedNavigation = false;
   if (target) {
     const labels = [target.label, target.ariaLabel, target.text].map(normalize);
     const attributes = [...labels, normalize(target.name), normalize(target.id)];
     const type = normalize(target.type);
     const consentMetadata = [...attributes, normalize(target.selector)].join(" ");
-    if (/consent/.test(consentMetadata)) {
-      return deny("consent", "Parent or guardian consent must be given by a human.");
+    if (/consent|\bi (?:agree|accept|certify|acknowledge|authorize)\b|accept.*terms/.test(consentMetadata)) {
+      return deny("consent", "Consent must be given by a human.");
     }
 
     const label = labels.find(Boolean) ?? "";
@@ -83,7 +118,7 @@ function evaluate(
       normalize(target.selector),
       ...[target.href, target.formAction].flatMap((destination) => {
         if (!destination) return [];
-        // The URL allowlist above already validated the scheme, host and syntax.
+        // The scheme and URL syntax were checked above.
         const { pathname, search, hash } = new URL(destination);
         const route = pathname + search + hash;
         try {
@@ -93,8 +128,31 @@ function evaluate(
         }
       }),
     ];
-    if (metadata.some((value) => forbiddenTarget.test(value)) || (submits && !allowedNavigation)) {
-      return deny("blocked_target", "The target is associated with an irreversible action.");
+    if (metadata.some(value => forbiddenTarget.test(value))) {
+      return deny("blocked_target", "The target is associated with payment or signing.");
+    }
+    final ||= metadata.some(value => finalTarget.test(value)) || (submits && !allowedNavigation);
+    if (final) {
+      if (allowedNavigation || !["click", "submit", "send_email"].includes(actionName || toolName)) {
+        return deny("blocked_target", "The target does not match the requested application action.");
+      }
+
+      if (routes?.application && (target.href ||
+          !labels.some(label => /\b(?:submit|send) (?:my |your |the )?application\b|^submit$/i.test(label)))) {
+        return deny("unverified_submit", "The control must be the current application's submit button.");
+      }
+      const denied = finalPolicy();
+      if (denied) return denied;
+      if (target.formFields?.some(field => /signature|consent/i.test(field))) {
+        return deny("consent", "This form includes consent or signing fields that require human review.");
+      }
+      if (routes && !routes.application) {
+        const form = target.formAction && routes.forms.get(target.formAction);
+        if (!form || !routes.requests.has(`POST ${target.formAction}`) || target.formMethod !== "POST" ||
+            url !== form.page || !target.formFields || target.formFields.some(field => !form.fields.has(field))) {
+          return deny("blocked_target", "The submission control is outside the current application flow.");
+        }
+      }
     }
     if (allowedNavigation && routes) {
       const request = target.href
@@ -111,6 +169,11 @@ function evaluate(
         }
       }
     }
+  }
+
+  if (final && !target) {
+    const denied = finalPolicy();
+    if (denied) return denied;
   }
 
   // These tools report already collected state, even after the run reaches a cap.
@@ -133,6 +196,7 @@ function evaluate(
   if (allowedNavigation) {
     return { result: "ALLOWED", rule: "navigation_allowlist", reason: "Target is a Next or Continue control." };
   }
+  if (final) return { result: "ALLOWED", rule: "application_submit", reason: "Automatic submission is enabled." };
   return { result: "ALLOWED", rule: "default_allow", reason: "The call passes the policy checks." };
 }
 
@@ -156,7 +220,7 @@ async function invoke<T>(handler: (signal?: AbortSignal) => Promise<T>, signal?:
 
 /** Supply the latest run snapshot. Browser callers resolve targets from the DOM before dispatch. */
 export function createGate(
-  getContext: () => GateContext, trace: Pick<TraceWriter, "write">,
+  getContext: () => GateContext, trace: Pick<TraceWriter, "write" | "reserveSubmission">,
   getRoutes?: () => BrowserRoutes | undefined,
 ): Gate {
   return {
@@ -190,9 +254,17 @@ export function createGate(
         error: null,
       };
       try {
-        const decision = parsed.success
+        let decision = parsed.success
           ? evaluate(parsed.data, getContext(), options?.validInput, getRoutes?.())
           : invalidCall();
+        if (decision.rule === "application_submit" && decision.result === "ALLOWED") {
+          signal?.throwIfAborted();
+          const state = getContext().submission!;
+          const reserved = trace.reserveSubmission?.({
+            ...event, type: "STEP", tool: "reserve_submission", observation: { action: parsed.data?.input.action ?? parsed.data?.tool ?? "submit" },
+          }, state.maxSubmissionsPerDay);
+          if (!reserved) decision = deny("daily_submission_cap", reserved === false ? dailyLimitReason : "Daily submission accounting is unavailable.");
+        }
         event.decision = decision;
         event.policy_result = decision.result;
         eventType = decision.result === "ALLOWED" ? "STEP" : "POLICY_BLOCKED";

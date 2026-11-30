@@ -1,10 +1,12 @@
 import { resolve } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import { OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
+import { detectPageAnomalies } from "./extract.js";
+import { authorization, demographic, decline, fieldLabel, findAnswer, matchingOption, profileMapping } from "./application.js";
 import { isAllowedUrl } from "../policy/gate.js";
 import type {
   BrowserField, BrowserSnapshot, BrowserWorker, FieldMapping, Gate, GateContext, LlmClient,
-  Profile, RunStatus, ToolCall, TraceEvent, TraceWriter,
+  Profile, RunStatus, SubmissionContext, ToolCall, TraceEvent, TraceWriter,
 } from "../types.js";
 
 export type FieldFill = FieldMapping;
@@ -13,6 +15,7 @@ export interface BlockedControl {
   selector: string;
   action: string;
   reason: string;
+  rule?: string;
 }
 
 interface FillOptions {
@@ -29,6 +32,14 @@ interface FillOptions {
   source?: ToolCall["source"];
   firstStep?: number;
   stepDelayMs?: number;
+  autoSubmit?: boolean;
+  alreadyOpen?: boolean;
+  submissionContext?: (requiredFieldsFilled: boolean, page: BrowserSnapshot) => SubmissionContext;
+  application?: { organizer: string; title: string; links: Record<string, string> };
+  opportunity?: string;
+  draftQuestion?: (question: string, step: number, signal?: AbortSignal) => Promise<{ value: string; answerId?: string } | undefined>;
+  useAnswer?: (id: string) => void;
+  smokeFields?: boolean;
 }
 
 export interface FillResult {
@@ -37,12 +48,14 @@ export interface FillResult {
   pages: number;
   finalScreenshot: string | null;
   status: Exclude<RunStatus, "running">;
+  submission?: { submittedAt: string; confirmationText: string; screenshotPath: string };
+  anomalies?: string[];
 }
 
 type Target = NonNullable<ToolCall["input"]["target"]>;
 
 const fillableTypes = new Set([
-  "text", "email", "number", "tel", "url", "search", "textarea", "select", "file",
+  "text", "combobox", "email", "number", "tel", "url", "search", "textarea", "select", "file",
   "date", "datetime-local", "month", "time", "week",
 ]);
 const navigationTypes = new Set(["button", "submit", "image"]);
@@ -54,7 +67,7 @@ function identifies(field: BrowserField, pattern: RegExp): boolean {
 }
 
 export async function fillApplication({
-  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0, attachment, draft,
+  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0, attachment, draft, autoSubmit, alreadyOpen, submissionContext, application, opportunity, draftQuestion, useAnswer, smokeFields,
 }: FillOptions): Promise<FillResult> {
   const result: FillResult = {
     filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
@@ -62,7 +75,9 @@ export async function fillApplication({
   const trustedValues = new Set([
     profile.full_name, profile.email, String(profile.age), profile.grade?.toString(),
     profile.school, profile.state, String(profile.is_minor), profile.parent_guardian_name,
-    profile.parent_guardian_email, ...Object.values(profile.answer_library),
+    profile.parent_guardian_email, profile.phone, profile.location, ...Object.values(application?.links ?? {}),
+    ...profile.education.flatMap(entry => [entry.school, entry.degree, entry.field, entry.start, entry.end]),
+
   ]);
   const uploadPath = resolve(attachment ?? "fixtures/sample-resume.pdf");
   let step = 0;
@@ -82,12 +97,12 @@ export async function fillApplication({
       cost_usd: 0, screenshot_path: null, error: null, type: "STEP", ...event,
     });
   }
-  function block(call: ToolCall, reason: string) {
+  function block(call: ToolCall, reason: string, rule: string) {
     const target = call.input.target!;
     const action = /consent/i.test(target.name ?? target.id ?? "")
       ? target.name ?? target.id
       : target.label || target.ariaLabel || target.text;
-    result.blocked.push({ selector: target.selector, action: action || target.selector, reason });
+    result.blocked.push({ selector: target.selector, action: action || target.selector, reason, rule });
   }
   async function capture(at: number) {
     signal?.throwIfAborted();
@@ -97,41 +112,103 @@ export async function fillApplication({
   async function snapshot(): Promise<BrowserSnapshot | undefined> {
     signal?.throwIfAborted();
     const page = await worker.snapshot(signal);
-    if (isAllowedUrl(page.url, profile.allowed_domains)) {
+    if (isAllowedUrl(page.url)) {
       return page;
     }
     result.status = "halted_anomaly";
-    await record({ tool: "snapshot", observation: { url: page.url }, error: "Navigation left the domain allowlist." });
+    await record({ tool: "snapshot", observation: { url: page.url }, error: "needs_help: navigation left the current application flow." });
     return undefined;
   }
 
   try {
     step = firstStep ?? (await trace.readRun(runId, signal))
       .reduce((nextStep, event) => Math.max(nextStep, (event.step ?? -1) + 1), 0);
-    const opened = await dispatch(makeCall("open", { url: startUrl }), (active) => worker.open(startUrl, active));
-    if (opened.decision.result !== "ALLOWED") return result;
+    if (!alreadyOpen) {
+      const opened = await dispatch(makeCall("open", { url: startUrl }), active => worker.open(startUrl, active));
+      if (opened.decision.result !== "ALLOWED") return result;
+    }
 
     let page = await snapshot();
+    const missingRequired = new Map<string, BrowserField>();
     while (page) {
       result.pages++;
       const currentPage = page;
-      const { url, fields, links } = currentPage;
+      const { url, fields } = currentPage;
+      const anomalies = detectPageAnomalies(currentPage);
+      if (anomalies.length) {
+        result.anomalies = anomalies;
+        result.status = "halted_anomaly";
+        await capture(step);
+        return result;
+      }
       const mapCall = makeCall("mapFields", { url });
-      const mapped = await dispatch(mapCall, (active) => llm.mapFields(currentPage, profile, active));
+      const entries = application ? [] : profile.answer_library.filter(entry =>
+        entry.opportunity === opportunity || entry.opportunity === null && ["links", "logistics"].includes(entry.category));
+      const mapped = await dispatch(mapCall, async (active) => {
+        if (application && smokeFields) return { json: [], cost_usd: 0, usage: undefined, cost_source: undefined };
+        return llm.mapFields(currentPage, { ...profile, answer_library: entries }, active);
+      });
       if (!("value" in mapped)) return result;
       const { json: mappings, cost_usd, usage, cost_source } = mapped.value;
       await record({ step: mapCall.step, tool: mapCall.tool, cost_usd, usage, cost_source });
 
-      const fieldsBySelector = new Map(fields.map((field) => [field.selector, field]));
+      const fieldsBySelector = new Map(fields.map(field => [field.selector, field]));
       const filledSelectors = new Set<string>();
-      let capturedStep: number | undefined;
-      for (const { selector, value: proposed } of mappings) {
+      const derived = application ? profileMapping(currentPage, profile, application.links) : [];
+      const accepted = new Map<string, { value: string; answerId?: string }>();
+      if (application) {
+        for (const { selector, value } of derived) {
+          accepted.set(selector, { value });
+        }
+        for (const field of fields) {
+          if (field.disabled || field.hidden || authorization(field) || accepted.has(field.selector)) continue;
+          if (demographic(field)) {
+            const value = field.options?.find(option => option.value && decline(option.label))?.value;
+            if (value) accepted.set(field.selector, { value });
+            else if (["radio", "checkbox"].includes(field.type) && decline(field.label)) {
+              accepted.set(field.selector, { value: field.label });
+            }
+            continue;
+          }
+          const question = fieldLabel(field);
+          if (!question || (!fillableTypes.has(field.type) && !["radio", "checkbox"].includes(field.type))) continue;
+          const answer = findAnswer(profile.answer_library, question, application.organizer);
+          if (answer) {
+            const value = field.type === "select" ? matchingOption(field, answer.answer) :
+              ["radio", "checkbox"].includes(field.type) ? (field.label.trim().toLowerCase() === answer.answer.toLowerCase() ? answer.answer : undefined) :
+              field.type === "file" ? undefined : answer.answer;
+            if (value) accepted.set(field.selector, { value, answerId: answer.id });
+          } else if (field.required && (field.type === "textarea" || field.type === "text" && /[?]|^(?:describe|tell us|explain|please (?:describe|share|list))/i.test(question)) && draftQuestion) {
+            const call = makeCall("draft_answer", { url });
+            const drafted = await dispatch(call, active => draftQuestion(question, call.step, active));
+            if ("value" in drafted && drafted.value) accepted.set(field.selector, drafted.value);
+          }
+        }
+      }
+      for (const { selector, value } of mappings) {
         const field = fieldsBySelector.get(selector);
-        if (!field || filledSelectors.has(selector) || !fillableTypes.has(field.type) ||
-          identifies(field, /consent/i) || !proposed.trim()) continue;
+        if (!field || accepted.has(selector) || authorization(field) || (application && demographic(field))) continue;
+        if (application && field.required) continue;
+        const mockQuestions: Record<string, string> = {
+          project_title: "Project Title", track: "Track", abstract: "What does your AI safety project test?", repo_url: "GitHub URL",
+        };
+        const question = (opportunity === "Triangle Youth AI" ? mockQuestions[field.name ?? ""] : undefined) || fieldLabel(field);
+        const answer = !application && findAnswer(entries, question, opportunity ?? "");
+        if (field.type === "file" ? value === profile.attachment_path && resolve(value) === uploadPath : trustedValues.has(value)) {
+          accepted.set(selector, { value });
+        } else if (answer && answer.answer === value) {
+          accepted.set(selector, { value, answerId: answer.id });
+        }
+      }
+      let capturedStep: number | undefined;
+      for (const [selector, { value: proposed, answerId }] of accepted) {
+        const field = fieldsBySelector.get(selector);
+        if (!field || field.disabled || field.hidden ||
+          (!fillableTypes.has(field.type) && !(application && ["radio", "checkbox"].includes(field.type))) ||
+          authorization(field) || !proposed.trim()) continue;
 
         const upload = field.type === "file";
-        if (upload ? proposed !== profile.attachment_path || resolve(proposed) !== uploadPath : !trustedValues.has(proposed)) continue;
+        if (upload && (proposed !== profile.attachment_path || resolve(proposed) !== uploadPath)) continue;
         const abstract = identifies(field, /\babstract\b|_abstract\b/i);
         const value = abstract && field.type === "textarea" && draft?.block === proposed ? draft.answer : proposed;
         if (field.type === "select" && !field.options?.some((option) => option.value === value)) continue;
@@ -139,12 +216,17 @@ export async function fillApplication({
 
         const call = makeCall(upload ? "upload" : "fill", { url, target: field, value });
         if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
-        const applied = await dispatch(call, (active) =>
-          upload ? worker.upload(selector, uploadPath, active) : worker.fill(selector, value, active));
-        if (applied.decision.result === "DENIED") block(call, applied.decision.reason);
+        const applied = await dispatch(call, async (active) => {
+          if (upload) await worker.upload(selector, uploadPath, active);
+          else if (field.type === "combobox") return worker.selectCombobox?.(selector, value, active) ?? false;
+          else await worker.fill(selector, value, active);
+          return true;
+        });
+        if (applied.decision.result === "DENIED") block(call, applied.decision.reason, applied.decision.rule);
         if (applied.decision.rule === "step_cap" || applied.decision.rule === "spend_cap") return result;
-        if (applied.decision.result === "ALLOWED") {
+        if ("value" in applied && applied.value) {
           filledSelectors.add(selector);
+          if (answerId) useAnswer?.(answerId);
           result.filled.push({ selector, value });
           await capture(capturedStep = call.step); // keeps the live view current
         }
@@ -152,27 +234,52 @@ export async function fillApplication({
 
       if (capturedStep !== step - 1) await capture(step - 1);
 
+      let controlsSnapshot = currentPage;
+      if (accepted.size) {
+        const latest = await snapshot();
+        if (!latest) return result;
+        controlsSnapshot = latest;
+        const latestAnomalies = detectPageAnomalies(latest);
+        if (latestAnomalies.length) {
+          result.status = "halted_anomaly";
+          result.anomalies = latestAnomalies;
+          return result;
+        }
+      }
+      for (const field of controlsSnapshot.fields) {
+        if (!field.required || field.hidden || field.disabled || ["hidden", "submit", "button"].includes(field.type)) continue;
+        if ((filledSelectors.has(field.selector) && !field.invalid) || controlsSnapshot.fields.some(other =>
+          ["radio", "checkbox"].includes(field.type) && field.name && field.name === other.name && filledSelectors.has(other.selector))) continue;
+        missingRequired.set(url + "::" + (field.name || field.selector), field);
+      }
+      const submission = submissionContext?.(missingRequired.size === 0, controlsSnapshot);
       const controls = [
-        ...fields.filter((field) => navigationTypes.has(field.type) || otherControls.has(field.type) ||
-          identifies(field, /consent/i)),
-        ...links,
+        ...controlsSnapshot.fields.filter((field) => !field.hidden && (navigationTypes.has(field.type) ||
+          (!application && otherControls.has(field.type)) || authorization(field))),
+        ...controlsSnapshot.links,
       ];
       // Preview target policy independently of budgets. Dispatch enforces live caps and audits denials.
       const targetContext: GateContext = {
-        profile, currentUrl: url, stepCap: Number.MAX_SAFE_INTEGER, spendCapUsd: 1, spentUsd: 0,
+        profile, autoSubmit, submission, currentUrl: url, stepCap: Number.MAX_SAFE_INTEGER, spendCapUsd: 1, spentUsd: 0,
       };
       const navigation: Target[] = [];
+      const submissions: Target[] = [];
       let untrustedNavigation = false;
       for (const target of controls) {
         const call = makeCall("click", { url, target });
         const decision = gate.check(call, targetContext);
+        if (decision.rule === "unverified_submit") continue;
         if (decision.result === "DENIED") {
           const denied = await dispatch(call, async () => undefined);
-          if (denied.decision.result === "DENIED") block(call, denied.decision.reason);
+          if (denied.decision.result === "DENIED") block(call, denied.decision.reason, denied.decision.rule);
           if (decision.rule === "navigation_route" || decision.rule === "navigation_form") {
             untrustedNavigation = true;
           }
-        } else if (decision.result === "ALLOWED" && decision.rule === "navigation_allowlist" &&
+        } else if (decision.rule === "application_submit" && !("href" in target) &&
+          (!application || "type" in target && ["submit", "button"].includes(target.type ?? "") &&
+            /submit|send application/i.test(target.label ?? "") && !("disabled" in target && target.disabled))) {
+          submissions.push(target);
+        } else if (!application && decision.result === "ALLOWED" && decision.rule === "navigation_allowlist" &&
           ("href" in target || (navigationTypes.has(target.type) && !identifies(target, /consent/i)))) {
           navigation.push(target);
         }
@@ -180,6 +287,7 @@ export async function fillApplication({
 
       if (untrustedNavigation) {
         result.status = "halted_anomaly";
+        result.anomalies = ["needs_help: unexpected application navigation"];
         return result;
       }
       let advanced = false;
@@ -193,11 +301,42 @@ export async function fillApplication({
           advanced = true;
           break;
         }
-        if (clicked.decision.result === "DENIED") block(call, clicked.decision.reason);
+        if (clicked.decision.result === "DENIED") block(call, clicked.decision.reason, clicked.decision.rule);
         if (clicked.decision.rule === "step_cap" || clicked.decision.rule === "spend_cap") return result;
       }
       if (!advanced) {
         signal?.throwIfAborted();
+        const target = submissions.length === 1 ? submissions[0] : undefined;
+        if (target) {
+          const call = makeCall("click", { url, target });
+          const submitted = await dispatch(call, active => worker.click(target.selector, active, target.formAction, true));
+          if ("value" in submitted) {
+            const submittedAt = new Date().toISOString();
+            const confirmation = await snapshot();
+            if (confirmation && /application (?:was |has been )?(?:received|submitted)|thank you for (?:applying|your application)/i.test(confirmation.text) &&
+                !confirmation.fields.some(field => field.type === "submit" && /submit/i.test(field.label))) {
+              await capture(call.step);
+              result.submission = { submittedAt, confirmationText: confirmation.text.slice(0, 8_000), screenshotPath: result.finalScreenshot! };
+              result.status = "submitted";
+              return result;
+            }
+            result.status = "halted_anomaly";
+            result.anomalies = ["needs_help: submission was attempted but confirmation could not be verified"];
+            await capture(call.step);
+            return result;
+          }
+          block(call, submitted.decision.reason, submitted.decision.rule);
+        }
+        if (application && missingRequired.size) {
+          result.blocked.push(...[...missingRequired.values()].map(field => ({
+            selector: field.selector, action: fieldLabel(field) || "Required answer", reason: "Required field needs human input.",
+          })));
+        }
+        if (submissions.length > 1) {
+          result.status = "halted_anomaly";
+          result.anomalies = ["needs_help: multiple possible submission controls"];
+          return result;
+        }
         result.status = "handoff_ready";
         return result;
       }
@@ -207,6 +346,7 @@ export async function fillApplication({
     const blockedNavigation = error instanceof OffDomainNavigationError || error instanceof UntrustedNavigationError;
     result.status = signal?.aborted ? "killed" : blockedNavigation ? "halted_anomaly" : "failed";
     if (signal?.aborted) return result;
+    if (blockedNavigation) result.anomalies = ["needs_help: " + error.message];
     await record({
       tool: "fillApplication",
       ...(blockedNavigation ? { observation: { url: error.url } } : {}),

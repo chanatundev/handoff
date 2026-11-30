@@ -48,7 +48,8 @@ export async function startDashboard(opts: {
         const origin = req.get("Origin");
         const cliKill = req.method === "POST" && req.path === "/api/kill" && origin === undefined &&
           req.get("X-Handoff-Control") === agent.token;
-        if ((origin !== undefined && !(origin.startsWith("http://") && loopback(origin))) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
+        const sameOrigin = origin === undefined || origin === `http://${req.get("Host")}`;
+        if (!sameOrigin || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
           return res.status(403).json({ error: "forbidden" });
         }
       }

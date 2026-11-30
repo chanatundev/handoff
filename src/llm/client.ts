@@ -240,13 +240,18 @@ class HandoffLlmClient implements LlmClient {
     if (!this.smoke || !this.options.adaptSmokeProfile) return result;
 
     const baseline = ProfileSchema.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
-    const fields = ["full_name", "email", "age", "grade", "school", "state", "parent_guardian_email", "attachment_path"] as const;
-    const replacements = new Map(fields.map(key => [String(baseline[key]), profile[key]?.toString() ?? ""]));
-    for (const [key, value] of Object.entries(baseline.answer_library)) {
-      replacements.set(value, profile.answer_library[key] ?? "");
+    const identity = new Map([
+      ["Avery Example", profile.full_name], ["avery.student@example.com", profile.email],
+      ["16", String(profile.age)], ["11", profile.grade?.toString() ?? ""],
+      ["Example High School", profile.school], ["NC", profile.state],
+      ["jordan.guardian@example.com", profile.parent_guardian_email ?? ""],
+      ["fixtures/sample-resume.pdf", profile.attachment_path],
+    ]);
+    for (const entry of baseline.answer_library) {
+      identity.set(entry.answer, profile.answer_library.find(item => item.id === entry.id)?.answer ?? "");
     }
     return { ...result, json: result.json.map(({ selector, value }) => ({
-      selector, value: replacements.get(value) ?? value,
+      selector, value: identity.get(value) ?? value,
     })) };
   }
 

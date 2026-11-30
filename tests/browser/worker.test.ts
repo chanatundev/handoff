@@ -172,7 +172,7 @@ test("a restricted browser blocks page-initiated requests outside its source rou
   const source = `http://127.0.0.1:${(fixtureServer.address() as import("node:net").AddressInfo).port}/`;
   try {
     worker = await createBrowserWorker(runId, {
-      allowedDomains: [new URL(source).host], allowedRequests: new Set([`GET ${source}`]),
+      allowedRequests: new Set([`GET ${source}`]),
     });
     await worker.open(source);
     expect((await worker.snapshot()).text).toBe("Read me");

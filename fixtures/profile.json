@@ -1,25 +1,183 @@
 {
   "full_name": "Avery Example",
   "email": "avery.student@example.com",
-  "age": 16,
-  "grade": 11,
-  "school": "Example High School",
+  "age": 21,
+  "grade": null,
+  "school": "North Carolina State University",
   "state": "NC",
-  "is_minor": true,
-  "parent_guardian_name": "Jordan Example",
-  "parent_guardian_email": "jordan.guardian@example.com",
+  "is_minor": false,
+  "parent_guardian_name": null,
+  "parent_guardian_email": null,
   "max_fee_usd": 0,
-  "allowed_domains": ["localhost:4001", "localhost:4002"],
-  "blocked_actions": ["submit", "pay", "sign", "send_email", "overwrite"],
-  "answer_library": {
-    "bio_short": "I am an eleventh-grade student interested in how software handles untrusted information.",
-    "ai_safety_project_summary": "My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form.",
-    "why_this_program": "I want feedback on my experiment design and a chance to compare results with other students.",
-    "team_role": "I build the mock forms and document the test results.",
-    "github_url": "https://example.com/avery/mock-form-tests",
-    "portfolio_url": "https://example.com/avery",
-    "project_title": "Testing Browser Assistants on Mock Forms",
-    "track": "AI Safety"
+  "blocked_actions": [
+    "overwrite"
+  ],
+  "answer_library": [
+    {
+      "id": "bio_short",
+      "question": "Tell us about yourself.",
+      "answer": "I am a fourth-year computer science student at NC State. I enjoy building tools that make problems easier to diagnose.",
+      "category": "about_me",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "ai_safety_project_summary",
+      "question": "What does your AI safety project test?",
+      "answer": "My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form.",
+      "category": "experience",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "why_this_program",
+      "question": "Why do you want to join the Triangle College AI Fellowship?",
+      "answer": "I want feedback on my experiment design and a chance to compare results with other students.",
+      "category": "motivation",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "team_role",
+      "question": "What do you contribute to the project team?",
+      "answer": "I build the mock forms and document the test results.",
+      "category": "experience",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "github_url",
+      "question": "GitHub URL",
+      "answer": "https://example.com/avery/mock-form-tests",
+      "category": "links",
+      "opportunity": null,
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "portfolio_url",
+      "question": "Portfolio URL",
+      "answer": "https://example.com/avery",
+      "category": "links",
+      "opportunity": null,
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "project_title",
+      "question": "Project Title",
+      "answer": "Testing Browser Assistants on Mock Forms",
+      "category": "experience",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "track",
+      "question": "Track",
+      "answer": "AI Safety",
+      "category": "skills",
+      "opportunity": "Triangle Youth AI",
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "availability",
+      "question": "When can you start a summer internship?",
+      "answer": "May 2027",
+      "category": "logistics",
+      "opportunity": null,
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "major",
+      "question": "Please share the full name of your major/final year specialization(s) as it would appear on your diploma.",
+      "answer": "Computer Science",
+      "category": "logistics",
+      "opportunity": null,
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    },
+    {
+      "id": "graduation",
+      "question": "What is your expected graduation date?",
+      "answer": "May 2027",
+      "category": "logistics",
+      "opportunity": null,
+      "tags": [],
+      "source": "user",
+      "updatedAt": "2026-11-30T00:00:00.000Z",
+      "usedCount": 0
+    }
+  ],
+  "attachment_path": "fixtures/sample-resume.pdf",
+  "is_sample": true,
+  "phone": "+1 919-555-0142",
+  "location": "Raleigh, NC",
+  "education": [
+    {
+      "school": "North Carolina State University",
+      "degree": "B.S.",
+      "field": "Computer Science",
+      "start": "2023-08",
+      "end": "2027-05"
+    }
+  ],
+  "links": {
+    "website": "https://example.com/avery",
+    "portfolio": "https://example.com/avery/projects",
+    "github": "https://example.com/avery/code",
+    "linkedin": "https://example.com/avery/profile"
   },
-  "attachment_path": "fixtures/sample-resume.pdf"
+  "experiences": [
+    {
+      "id": "pine-street",
+      "title": "Software Engineering Intern",
+      "org": "Pine Street Labs",
+      "start": "2026-05",
+      "end": "2026-08",
+      "summary": "Built a TypeScript queue dashboard, added retry visibility, and wrote integration tests for failed jobs."
+    },
+    {
+      "id": "ta",
+      "title": "Undergraduate Teaching Assistant",
+      "org": "North Carolina State University",
+      "start": "2025-08",
+      "end": null,
+      "summary": "Lead weekly Java lab sessions and help students debug data structures and unit tests."
+    },
+    {
+      "id": "mock-tests",
+      "title": "Independent Project \u2014 Mock Form Tests",
+      "org": "Personal project",
+      "start": "2025-11",
+      "end": null,
+      "summary": "Designed controlled cases for browser assistants and documented the effects of page-borne instructions."
+    }
+  ]
 }

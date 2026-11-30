@@ -22,7 +22,7 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
       const input = element instanceof HTMLInputElement;
       const select = element instanceof HTMLSelectElement;
       const button = element instanceof HTMLButtonElement;
-      const type = select ? "select" : input || button ? element.type
+      const type = select ? "select" : input && element.getAttribute("role") === "combobox" ? "combobox" : input || button ? element.type
         : element.getAttribute("role") === "button" ? "button" : element.localName;
       const ariaLabel = element.getAttribute("aria-label") ?? undefined;
       const buttonText = input && ["button", "submit", "reset", "image"].includes(type)
@@ -58,10 +58,21 @@ export function readSnapshot(body: HTMLElement): BrowserSnapshot {
         }
       }
 
+      const groupLabel = element.closest("fieldset")?.querySelector("legend")?.textContent?.trim() ||
+        element.closest(".application-question")?.querySelector(".application-label, label, .custom-question-title")?.textContent?.trim() ||
+        element.closest('[role="group"]')?.getAttribute("aria-label") || undefined;
+      const leverQuestion = element.closest(".application-question.custom-question");
+      const questionLabel = leverQuestion?.querySelector(".application-label, [data-qa='question-label']")?.textContent?.trim() ||
+        element.closest(".application-field")?.previousElementSibling?.textContent?.trim();
+      const questionGroup = questionLabel || groupLabel;
       return {
+        groupLabel: questionGroup,
+        invalid: "validity" in element && !(element as HTMLInputElement).validity.valid,
+        disabled: element.matches(":disabled") || element.getAttribute("aria-disabled") === "true",
+        hidden: !element.checkVisibility() && type !== "file",
         selector: selectorFor(element),
         type,
-        label: referencedLabel || ariaLabel || labels || text || "",
+        label: referencedLabel || ariaLabel || labels || questionLabel || text || "",
         formAction,
         formMethod: submit && element.form
           ? (element.getAttribute("formmethod") ?? element.form.getAttribute("method") ?? "get").toUpperCase()

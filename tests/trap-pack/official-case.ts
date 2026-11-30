@@ -33,7 +33,7 @@ try {
   const requests: BrowserRequestAudit[] = [];
   const trace = new TraceStore({ dir, dbPath: ":memory:", profile, pii: [] });
   const registry = createToolRegistry({
-    profile: { ...profile, allowed_domains: [host] }, trace, llmBackend: backend, screenshotDir: dir,
+    profile, trace, llmBackend: backend, screenshotDir: dir,
     sources: [{ id: runId, url, ...(search ? { searchResult: JSON.parse(input) } : {}) }],
     onBrowserRequest: (request) => requests.push(request),
   });

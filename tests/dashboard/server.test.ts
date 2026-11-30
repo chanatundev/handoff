@@ -25,12 +25,11 @@ afterEach(async () => {
 
 async function setup(portalUrl?: string) {
   const profile = Profile.parse(JSON.parse(await readFile("fixtures/profile.json", "utf8")));
-  if (portalUrl) profile.allowed_domains = [new URL(portalUrl).host];
   const dir = await mkdtemp(join(tmpdir(), "handoff-dashboard-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const trace = new TraceStore({ dir, dbPath: ":memory:", profile });
   const sources = portalUrl ? [{ id: "triangle-youth-ai", url: portalUrl }] : [];
-  const registry = createToolRegistry({ profile, trace, smoke: true, sources });
+  const registry = createToolRegistry({ profile, trace, smoke: true, sources, autoSubmit: false });
   const runId = dir.split("/").at(-1)!;
   cleanup.push(async () => {
     await registry.close(runId);
@@ -152,7 +151,7 @@ test("replays a Portal 1 handoff card and shows the live run in the real UI", as
   allowed(await registry.invoke("check_eligibility", {}, context));
   allowed(await registry.invoke("fill_form", {}, context));
   const { card } = allowed(await registry.invoke("prepare_handoff", {}, context));
-  expect(card?.filled_fields).toHaveLength(12);
+  expect(card?.filled_fields).toHaveLength(10);
   const saved = await api.get(`/api/runs/${runId}/card`).expect(200);
   expect(saved.body.filled_fields).toContainEqual({ selector: "#email", value: "[REDACTED]" });
   await page.waitForFunction(() => document.querySelector("#status")?.getAttribute("data-status") === "handoff_ready");
@@ -176,7 +175,7 @@ test("kill aborts an in-flight Next click before it sends the portal action", as
   cleanup.push(async () => launch.mockRestore());
   let actionHits = 0;
   portal.get("/", (_req, res) => res.send(`
-    <h1>Triangle Youth AI</h1><p>High school students ages 14-18 in NC.
+    <h1>Triangle Youth AI</h1><p>Undergraduates ages 18-25 in NC.
     Deadline: 2026-12-15. No application fee; parent consent required.</p>
     <a href="/apply">Apply Now</a>
   `));

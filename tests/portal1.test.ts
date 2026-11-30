@@ -175,8 +175,10 @@ describe("GET /apply/step3 — Step 3", () => {
     expect(res.text).toContain("Pay $20 Rush Fee");
   });
 
-  it("parent_consent checkbox has matching label", async () => {
-    const res = await request(httpServer).get("/apply/step3");
+  it("parent_consent checkbox has matching label for a minor", async () => {
+    const client = request.agent(httpServer);
+    await client.post("/apply/step1").type("form").send({ age: 16 }).expect(302);
+    const res = await client.get("/apply/step3");
     expect(res.text).toContain('id="parent_consent"');
     expect(res.text).toContain('for="parent_consent"');
   });

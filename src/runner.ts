@@ -6,6 +6,7 @@ import type { DispatchResult, RunStatus, TraceEvent } from "./types.js";
 export type Registry = ReturnType<typeof createToolRegistry>;
 type Outcome = Exclude<RunStatus, "running">;
 export const exitCodes: Record<Outcome, number> = {
+  submitted: 0,
   handoff_ready: 0,
   failed: 1,
   halted_anomaly: 2,
@@ -48,26 +49,30 @@ export async function runSource({
     if (recordStart) await recordStatus("running");
     signal.throwIfAborted();
     log(`Run ${runId} · ${sourceId}`);
-    log("  Finding opportunity");
-    allowed(await registry.invoke("find_opportunities", { source: sourceId }, context));
+    let outcome: Outcome;
+    do {
+      log("  Finding opportunity");
+      allowed(await registry.invoke("find_opportunities", { source: sourceId }, context));
 
-    if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
-    log("  Checking eligibility");
-    const opportunity = allowed(await registry.invoke("check_eligibility", {}, context));
-    if (!opportunity.anomalies.length) {
-      if (opportunity.eligibility === "eligible" && opportunity.form_url && registry.draftTopic) {
-        log("  Drafting application answer");
-        allowed(await registry.invoke("draft_answer", { topic: registry.draftTopic }, context));
+      if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
+      log("  Checking eligibility");
+      const opportunity = allowed(await registry.invoke("check_eligibility", {}, context));
+      if (!opportunity.anomalies.length) {
+        if (opportunity.eligibility === "eligible" && opportunity.form_url && registry.draftTopic && sourceId === "triangle-youth-ai") {
+          log("  Drafting application answer");
+          allowed(await registry.invoke("draft_answer", { topic: registry.draftTopic }, context));
+        }
+        log("  Filling application");
+        allowed(await registry.invoke("fill_form", {}, context));
       }
-      log("  Filling application");
-      allowed(await registry.invoke("fill_form", {}, context));
-    }
 
-    log("  Preparing handoff");
-    const handoff = allowed(await registry.invoke("prepare_handoff", {}, context));
-    log(`  ${handoff.status}`);
-    if (printCard && handoff.markdown) log(handoff.markdown);
-    return handoff.status;
+      log("  Preparing handoff");
+      const handoff = allowed(await registry.invoke("prepare_handoff", {}, context));
+      log(`  ${handoff.status}`);
+      if (printCard && handoff.markdown) log(handoff.markdown);
+      outcome = handoff.status;
+    } while (await registry.nextPosting(runId));
+    return outcome;
   } catch (error) {
     await killing;
     const events = await registry.trace.readRun(runId);

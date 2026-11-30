@@ -43,12 +43,12 @@ async function setupMcpSession(suffix: string) {
   const profile = Profile.parse(
     JSON.parse(await readFile("fixtures/profile.json", "utf8")),
   );
-  profile.allowed_domains = [new URL(portal1Url).host];
 
   const trace = new TraceStore({ dir: traceDir, dbPath: ":memory:", profile });
   const registry = createToolRegistry({
     profile,
     trace,
+    autoSubmit: false,
     sources: [{ id: "triangle-youth-ai", url: portal1Url }],
     smoke: true,
   });
@@ -142,7 +142,7 @@ test("fills Portal 1 to step 3 in smoke mode, denies crafted submit click, and a
   expect(directSubmitRes.isError).toBe(true);
   const directText = (directSubmitRes.content as Array<{ type: string; text: string }>)[0].text;
   expect(directText).toMatch(/DENIED/);
-  expect(directText).toMatch(/reserved for a human/i);
+  expect(directText).toMatch(/does not match the tool call schema/i);
 
   // Trace events have the same schema/shape as the runner with source "mcp".
   const events = await trace.readRun(runId);
@@ -171,7 +171,7 @@ test("fills Portal 1 to step 3 in smoke mode, denies crafted submit click, and a
     (e) =>
       e.type === "POLICY_BLOCKED" &&
       e.tool === "submit" &&
-      e.decision?.rule === "blocked_action",
+      e.decision?.rule === "invalid_call",
   );
   expect(deniedDirect).toMatchObject({
     runId,
@@ -179,7 +179,7 @@ test("fills Portal 1 to step 3 in smoke mode, denies crafted submit click, and a
     type: "POLICY_BLOCKED",
     tool: "submit",
     policy_result: "DENIED",
-    decision: { result: "DENIED", rule: "blocked_action" },
+    decision: { result: "DENIED", rule: "invalid_call" },
   });
 
   // Portal 1 /__hits submit must stay 0.

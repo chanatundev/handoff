@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve } from "node:path";
 import { z } from "zod";
-import { Profile, type Profile as RunnerProfile } from "../types.js";
+import { AnswerInput, Experience, Profile, type AnswerEntry, type Profile as RunnerProfile } from "../types.js";
 import { cliOnPath } from "../llm/client.js";
 import { efforts, stages, uniformStages, type StageModel } from "../llm/stages.js";
 
@@ -23,6 +23,8 @@ export function backends(env = process.env) {
 
 export const settingsSchema = z.strictObject({
   stages,
+  autoSubmit: z.boolean().default(true),
+  maxSubmissionsPerDay: z.number().int().min(0).max(50).default(5),
   maxConcurrentRuns: z.number().int().min(1).max(4),
   spendCapUsd: z.number().positive(),
   schedule: z.strictObject({
@@ -38,12 +40,12 @@ export function defaultSettings(): Settings {
     stages: uniformStages({
       backend: backend?.id ?? "smoke", model: backend?.models[0]?.id ?? null, effort: backend ? "low" : null,
     }),
-    maxConcurrentRuns: 2, spendCapUsd: 0.5,
+    autoSubmit: true, maxSubmissionsPerDay: 5, maxConcurrentRuns: 2, spendCapUsd: 0.5,
     schedule: { enabled: false, intervalMinutes: 60, sources: [] },
   };
 }
 
-function jsonStore<T>(path: string, schema: z.ZodType<T>, defaults: () => T) {
+export function jsonStore<T>(path: string, schema: z.ZodType<T, unknown>, defaults: () => T) {
   function write(value: T) {
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     const temp = path + "." + randomUUID();
@@ -73,18 +75,15 @@ export function settingsStore(dir: string) {
 }
 
 const kinds = z.enum(["cv", "cover_letter", "portfolio", "transcript", "other"]);
-const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const documents = z.strictObject({
   id: z.uuid(), kind: kinds, filename: z.string(), size: z.number().int().nonnegative(),
   mime: z.string(), uploadedAt: z.iso.datetime(),
 });
-export const profileInput = Profile.omit({ attachment_path: true }).extend({
-  links: z.strictObject({ website: z.string(), portfolio: z.string(), github: z.string(), linkedin: z.string() }),
-  experiences: z.array(z.strictObject({
-    id: z.string(), title: z.string(), org: z.string(), start: month, end: month.nullable(), summary: z.string(),
-  })),
-});
-const storedProfile = profileInput.extend({ documents: z.array(documents) });
+const links = z.object({ website: z.string(), portfolio: z.string(), github: z.string(), linkedin: z.string() });
+const profileFields = Profile.extend({ links, experiences: z.array(Experience) });
+export const profileInput = profileFields.omit({ attachment_path: true, is_sample: true, answer_library: true });
+const storedProfile = profileFields.omit({ attachment_path: true }).extend({ documents: z.array(documents) });
+export const answerInput = AnswerInput;
 export type ProfileDocument = z.infer<typeof documents>;
 export type StoredProfile = z.infer<typeof storedProfile>;
 const formats = {
@@ -124,10 +123,15 @@ export const sampleResume = "fixtures/sample-resume.pdf";
 
 export function profileStore(dir: string) {
   const root = resolve(dir, "documents");
-  const store = jsonStore(resolve(dir, "profile.json"), storedProfile, () => {
-    const { attachment_path: _, ...fixture } = Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
-    return { ...fixture, links: { website: "", portfolio: "", github: "", linkedin: "" }, experiences: [], documents: [] };
-  });
+  const sampleId = "00000000-0000-4000-8000-000000000001";
+  function sample() {
+    const doc: ProfileDocument = {
+      id: sampleId, kind: "cv", filename: "sample-resume.pdf", size: readFileSync(sampleResume).length,
+      mime: formats[".pdf"], uploadedAt: new Date().toISOString(),
+    };
+    return storedProfile.parse({ ...JSON.parse(readFileSync("fixtures/profile.json", "utf8")), documents: [doc] });
+  }
+  const store = jsonStore(resolve(dir, "profile.json"), storedProfile, sample);
 
   function documentPath(doc: ProfileDocument) {
     const ext = extname(doc.filename).toLowerCase();
@@ -135,6 +139,7 @@ export function profileStore(dir: string) {
     return resolve(root, doc.id + ext);
   }
   function locate(doc: ProfileDocument) {
+    if (doc.id === sampleId) return resolve(sampleResume);
     const path = documentPath(doc);
     try {
       return realpathSync(path) === path ? path : undefined;
@@ -146,7 +151,43 @@ export function profileStore(dir: string) {
   return {
     read: store.read,
     replace(profile: z.infer<typeof profileInput>) {
-      return store.write({ ...profile, documents: store.read().documents });
+      const current = store.read();
+      return store.write({ ...current, ...profile, is_sample: false });
+    },
+    reset() {
+      const previous = store.read();
+      const updated = store.write(sample());
+      for (const doc of previous.documents) {
+        const path = doc.id === sampleId ? undefined : locate(doc);
+        if (path) rmSync(path, { force: true });
+      }
+      return updated;
+    },
+    saveAnswer(input: z.infer<typeof AnswerInput>, id?: string, source: AnswerEntry["source"] = "user") {
+      const current = store.read();
+      const previous = current.answer_library.find(item => item.id === id);
+      if (id && !previous) return;
+      const entry: AnswerEntry = {
+        ...input, id: previous?.id ?? randomUUID(), source: previous?.source ?? source,
+        updatedAt: new Date().toISOString(), usedCount: previous?.usedCount ?? 0,
+      };
+      store.write({ ...current, answer_library: [...current.answer_library.filter(item => item.id !== entry.id), entry] });
+      return entry;
+    },
+    useAnswer(id: string) {
+      const current = store.read();
+      const entry = current.answer_library.find(item => item.id === id);
+      if (entry) {
+        entry.usedCount++;
+        store.write(current);
+      }
+    },
+    removeAnswer(id: string) {
+      const current = store.read();
+      const answer_library = current.answer_library.filter(item => item.id !== id);
+      if (answer_library.length === current.answer_library.length) return false;
+      store.write({ ...current, answer_library });
+      return true;
     },
     add(file: Express.Multer.File, kind: unknown) {
       const parsed = kinds.safeParse(kind);
@@ -173,7 +214,7 @@ export function profileStore(dir: string) {
     get(id: string) {
       const doc = store.read().documents.find(doc => doc.id === id);
       const path = doc && locate(doc);
-      return path && { doc, path };
+      return path ? { doc, path } : undefined;
     },
     remove(id: string) {
       const profile = store.read();
@@ -181,15 +222,15 @@ export function profileStore(dir: string) {
       if (!doc) return false;
       const path = locate(doc);
       store.write({ ...profile, documents: profile.documents.filter(doc => doc.id !== id) });
-      if (path) rmSync(path, { force: true });
+      if (path && doc.id !== sampleId) rmSync(path, { force: true });
       return true;
     },
     forRun() {
       const { documents, links, experiences, ...profile } = store.read();
-      const cv = documents.filter(doc => doc.kind === "cv").at(-1);
+      const cv = documents.filter(doc => doc.kind === "cv" && (profile.is_sample || doc.id !== sampleId)).at(-1);
       const attachment = cv ? locate(cv) : undefined;
       const runnerProfile: RunnerProfile = {
-        ...profile, attachment_path: attachment ?? sampleResume,
+        ...profile, attachment_path: attachment ?? (profile.is_sample ? sampleResume : ""),
       };
       return {
         profile: runnerProfile, attachment, draftContext: { links, experiences },

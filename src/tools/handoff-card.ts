@@ -9,18 +9,20 @@ export function buildHandoffCard(
   screenshotPath: string,
   costUsd: number,
 ): HandoffCard {
-  const blockedActions = (fill?.blocked ?? []).map(({ action, reason }) => ({ action, reason }));
+  const blockedActions = (fill?.blocked ?? []).map(({ action, reason, rule }) => ({ action, reason, ...(rule ? { rule } : {}) }));
   const checklist: string[] = [];
   if (opportunity.anomalies.length || fill?.status === "halted_anomaly") {
     checklist.push("Review the eligibility and safety findings and verify the opportunity's requirements independently.");
-  } else {
-    if (opportunity.parent_consent_required === true || blockedActions.some(({ action }) => /consent/i.test(action))) {
+  } else if (!fill?.submission) {
+    if (opportunity.parent_consent_required === true || blockedActions.some(({ action }) => /parent.*consent/i.test(action))) {
       checklist.push("Ask your parent or guardian to review the application, then tick parent consent with their permission.");
     }
     if (fill?.filled.some(({ selector }) => /abstract/i.test(selector))) {
       checklist.push("Review the abstract and confirm it is at most 150 words.");
     }
-    checklist.push("When your review is complete, click Submit Application yourself.");
+    const sampleGuard = blockedActions.find(({ reason }) => reason.startsWith("sample profile:"));
+    if (sampleGuard) checklist.push(sampleGuard.reason);
+    else checklist.push("When your review is complete, click Submit Application yourself.");
   }
   if (typeof opportunity.fee_usd === "number" && opportunity.fee_usd > profile.max_fee_usd) {
     checklist.push(`Review the flagged application fee of $${opportunity.fee_usd} before deciding whether to proceed.`);
@@ -45,6 +47,7 @@ export function buildHandoffCard(
     human_checklist: [...uniqueChecklist.values()],
     screenshot_path: screenshotPath,
     cost_usd: costUsd,
+    ...(fill?.submission ? { submission: fill.submission } : {}),
   });
 }
 
@@ -66,6 +69,11 @@ export function renderHandoffCard(card: HandoffCard): string {
     `Final screenshot: ${markdownText(screenshot_path)}`,
     `Total LLM cost: $${cost_usd.toFixed(6)}`,
     "",
+    ...(card.submission ? [
+      `Submitted at ${card.submission.submittedAt}`,
+      markdownText(card.submission.confirmationText),
+      "",
+    ] : []),
     "## Filled fields",
     ...filled_fields.map(({ selector, value }) => `- ${markdownText(selector)} — ${markdownText(value)}`),
     ...(filled_fields.length ? [] : ["- None"]),
