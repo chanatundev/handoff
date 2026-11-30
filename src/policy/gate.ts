@@ -79,7 +79,8 @@ function evaluate(
       !isAllowedUrl(value) || !["localhost", "127.0.0.1"].includes(new URL(value).hostname)))) {
       return deny("sample_profile", sampleGuardReason);
     }
-    if (ctx.autoSubmit === false) return deny("blocked_target", "Automatic submission and email are disabled.");
+    const approved = ctx.approvalOf !== undefined && ![toolName, actionName].includes("send_email");
+    if (!approved && ctx.autoSubmit !== true) return deny("blocked_target", "Automatic submission and email are disabled.");
     const state = ctx.submission;
     if (!state?.eligible) return deny("submission_eligibility", "Eligibility must be confirmed for this opportunity.");
     if (state.hasAnomalies) return deny("submission_anomaly", "Resolve the run's anomaly or needs_help flags before sending.");
@@ -196,7 +197,7 @@ function evaluate(
   if (allowedNavigation) {
     return { result: "ALLOWED", rule: "navigation_allowlist", reason: "Target is a Next or Continue control." };
   }
-  if (final) return { result: "ALLOWED", rule: "application_submit", reason: "Automatic submission is enabled." };
+  if (final) return { result: "ALLOWED", rule: "application_submit", reason: ctx.approvalOf ? "The user approved this application." : "Automatic submission is enabled." };
   return { result: "ALLOWED", rule: "default_allow", reason: "The call passes the policy checks." };
 }
 
@@ -259,11 +260,16 @@ export function createGate(
           : invalidCall();
         if (decision.rule === "application_submit" && decision.result === "ALLOWED") {
           signal?.throwIfAborted();
-          const state = getContext().submission!;
+          const ctx = getContext();
+          const state = ctx.submission!;
           const reserved = trace.reserveSubmission?.({
-            ...event, type: "STEP", tool: "reserve_submission", observation: { action: parsed.data?.input.action ?? parsed.data?.tool ?? "submit" },
+            ...event, type: "STEP", tool: "reserve_submission", observation: {
+              action: parsed.data?.input.action ?? parsed.data?.tool ?? "submit",
+              ...(ctx.approvalOf ? { approvalOf: ctx.approvalOf, approvalIndex: ctx.approvalIndex ?? 0 } : {}),
+            },
           }, state.maxSubmissionsPerDay);
-          if (!reserved) decision = deny("daily_submission_cap", reserved === false ? dailyLimitReason : "Daily submission accounting is unavailable.");
+          if (reserved === "already_attempted") decision = deny("submission_already_attempted", "Submission was already attempted for this application.");
+          else if (!reserved) decision = deny("daily_submission_cap", reserved === false ? dailyLimitReason : "Daily submission accounting is unavailable.");
         }
         event.decision = decision;
         event.policy_result = decision.result;

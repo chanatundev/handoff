@@ -1,3 +1,4 @@
+import { submittedBy } from "../trace/replay.js";
 import { randomUUID } from "node:crypto";
 import type { z } from "zod";
 import { configuredSources } from "./sources.js";
@@ -14,6 +15,8 @@ export interface Job {
   state: "queued" | "running" | "done";
   status: Outcome | null;
   trigger: z.infer<typeof jobTrigger>;
+  approvalOf?: string;
+  submittedBy?: string;
   stages: StageModels;
   queuedAt: string;
   startedAt: string | null;
@@ -25,6 +28,7 @@ const historyLimit = 100;
 const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null });
 
 export function createRunManager(trace: TraceWriter, settings: () => Settings, run: ExecuteJob) {
+  const approvals = new Set<string>();
   const jobs = new Map<string, Job>();
   const queue: { job: Job; spendCapUsd: number; autoSubmit: boolean; maxSubmissionsPerDay: number; postingIds?: string[] }[] = [];
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
@@ -33,13 +37,18 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
   async function recordStatus(job: Job, status: RunStatus) {
     await trace.write({
       type: "RUN_STATUS", runId: job.runId, timestamp: (status === "running" ? job.startedAt : job.finishedAt) ?? isoNow(), source: "runner", status,
-      job: { source: job.source, stages: job.stages, trigger: job.trigger, queuedAt: job.queuedAt },
+      job: { source: job.source, stages: job.stages, trigger: job.trigger, queuedAt: job.queuedAt, approvalOf: job.approvalOf },
       step: null, tool: null, input: null, observation: null, decision: null, policy_result: null,
       cost_usd: 0, screenshot_path: null, error: null,
     });
   }
 
   function finish(job: Job, status: Outcome) {
+    if (job.approvalOf) {
+      approvals.delete(job.approvalOf);
+      const original = jobs.get(job.approvalOf);
+      if (original && status === "submitted") original.submittedBy = job.runId;
+    }
     Object.assign(job, { state: "done", status, finishedAt: isoNow() });
     const finished = [...jobs.values()].filter(item => item.state === "done");
     for (const old of finished.slice(0, Math.max(0, finished.length - historyLimit))) jobs.delete(old.runId);
@@ -86,6 +95,23 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
     return id === undefined || running.length + cancelled.length > 0;
   }
 
+  function enqueue(items: { source: string; stages: StageModels; approvalOf?: string; postingIds?: string[] }[], trigger: Job["trigger"]) {
+    if (closed) return [];
+    const { spendCapUsd, autoSubmit, maxSubmissionsPerDay } = settings();
+    const created = items.map(({ source, stages, approvalOf, postingIds }) => {
+      const job: Job = {
+        runId: randomUUID(), source, trigger, stages, approvalOf,
+        state: "queued", status: null, queuedAt: isoNow(), startedAt: null, finishedAt: null,
+      };
+      if (approvalOf) approvals.add(approvalOf);
+      jobs.set(job.runId, job);
+      queue.push({ job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds });
+      return job;
+    });
+    pump();
+    return structuredClone(created);
+  }
+
   return {
     pump, kill,
     async close() {
@@ -93,19 +119,31 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
       await kill();
     },
     enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"], postings?: Record<string, string[]>) {
-      if (closed) return [];
-      const { stages, spendCapUsd, autoSubmit, maxSubmissionsPerDay } = settings();
-      const created = sources.map(source => {
-        const job: Job = {
-          runId: randomUUID(), source, trigger, stages: { ...stages, ...overrides },
-          state: "queued", status: null, queuedAt: isoNow(), startedAt: null, finishedAt: null,
-        };
-        jobs.set(job.runId, job);
-        queue.push({ job, spendCapUsd, autoSubmit, maxSubmissionsPerDay, postingIds: postings?.[source] });
-        return job;
-      });
-      pump();
-      return structuredClone(created);
+      const stages = { ...settings().stages, ...overrides };
+      return enqueue(sources.map(source => ({ source, stages, postingIds: postings?.[source] })), trigger);
+    },
+    async approve(runIds: string[]) {
+      const selected = [];
+      for (const id of runIds) {
+        const events = await trace.readRun(id);
+        const statuses = events.filter(event => event.type === "RUN_STATUS");
+        const last = statuses.at(-1);
+        if (!last) return { error: `Unknown run: ${id}` };
+        if (last.status === "submitted" || submittedBy(events)) return { error: `Run already submitted: ${id}` };
+        if (last.status !== "handoff_ready" || (jobs.has(id) && jobs.get(id)?.state !== "done")) {
+          return { error: `Run is not ready for approval: ${id}` };
+        }
+        const meta = statuses.find(event => event.job)?.job;
+        const discovery = events.find(event => event.tool === "find_opportunities" && typeof event.input?.source === "string");
+        const source = meta?.source ?? String(discovery?.input?.source ?? "unknown");
+        selected.push({ source, stages: meta?.stages ?? settings().stages, approvalOf: id });
+      }
+      // Check again after all trace reads, then enqueue synchronously to exclude concurrent approvals.
+      for (const id of runIds) {
+        if (approvals.has(id)) return { error: `Run already queued for approval: ${id}` };
+        if (trace.approvalAttempted?.(id)) return { error: `Submission already attempted for run: ${id}` };
+      }
+      return { jobs: enqueue(selected, "approval") };
     },
     async list() {
       const merged = [...jobs.values()];
@@ -127,6 +165,7 @@ export function createRunManager(trace: TraceWriter, settings: () => Settings, r
         merged.push({
           runId, source, state: "done", status: last.status, stages: meta?.stages ?? legacyStages,
           trigger: meta?.trigger ?? (events.some(event => event.source === "mcp") ? "mcp" : "cli"),
+          approvalOf: meta?.approvalOf, submittedBy: submittedBy(events),
           queuedAt: meta?.queuedAt ?? events[0].timestamp,
           startedAt: start?.timestamp ?? (meta ? null : events[0].timestamp), finishedAt: last.timestamp,
         });

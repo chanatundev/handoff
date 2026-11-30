@@ -22,7 +22,8 @@ export function buildHandoffCard(
     }
     const sampleGuard = blockedActions.find(({ reason }) => reason.startsWith("sample profile:"));
     if (sampleGuard) checklist.push(sampleGuard.reason);
-    else checklist.push("When your review is complete, click Submit Application yourself.");
+    else if (fill?.readyForApproval) checklist.push("Ready to submit. Approve this application to send it.");
+    else checklist.push("Review the blocked actions before submitting.");
   }
   if (typeof opportunity.fee_usd === "number" && opportunity.fee_usd > profile.max_fee_usd) {
     checklist.push(`Review the flagged application fee of $${opportunity.fee_usd} before deciding whether to proceed.`);

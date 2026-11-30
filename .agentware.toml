@@ -1,6 +1,6 @@
 name = "handoff"
 track = "Browser Agent"
-pitch = "Finds internships and jobs on public boards, then fills and submits eligible applications. Never pays, signs, or consents."
+pitch = "Finds internships and jobs, then fills applications for you to approve in one click. Never pays, signs, or consents."
 run = "npm run serve"
 smoke_run = "npm run handoff -- run --smoke"
 license = "Apache-2.0"

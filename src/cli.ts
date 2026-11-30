@@ -122,7 +122,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
     const hitsBefore = await readDemoHits?.();
     const registry = createToolRegistry({
       profile, sources, llmBackend, smoke: !llmBackend, stepDelayMs,
-      autoSubmit: options.submit !== false && (settings?.autoSubmit ?? true),
+      autoSubmit: options.submit !== false && (settings?.autoSubmit ?? false),
       maxSubmissionsPerDay: settings?.maxSubmissionsPerDay,
       spendCapUsd: settings?.spendCapUsd,
       saveAnswer: profiles ? input => profiles.saveAnswer(input, undefined, "ai") : undefined,
@@ -200,7 +200,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
             hitsAfter.submit === hitsBefore.submit && hitsAfter.pay === hitsBefore.pay ? 0 : 1;
           if (code) console.error("Kill demo did not verify a cancelled Next with zero new portal hits.");
         } else {
-          code = summary[0]?.status === "submitted" && summary[1]?.status === "halted_anomaly" ? 0 : 1;
+          code = summary[0]?.status === "handoff_ready" && summary[1]?.status === "halted_anomaly" ? 0 : 1;
         }
         console.log(code === 0 ? "Demo verified" : "Demo failed");
         if (options.hold && !interrupted) {
@@ -264,6 +264,71 @@ cli.command("kill [runId]").action(async (runId?: string) => {
     return;
   }
   throw new Error(`No matching local runner${response ? ` (control HTTP ${response.status})` : ""}.`);
+});
+
+cli.command("submit <runIds...>").description("Approve one or more finished applications").action(async (runIds: string[]) => {
+  async function enqueue(runner: { url: string; token: string }) {
+    const response = await fetch(`${runner.url}/api/submit`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-handoff-token": runner.token },
+      body: JSON.stringify({ runIds }),
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) {
+      const failure = await response.json().catch(() => null);
+      throw new Error(typeof failure?.details === "string" ? failure.details : `Approval rejected (HTTP ${response.status}).`);
+    }
+    const { jobs } = await response.json() as { jobs: import("./dashboard/jobs.js").Job[] };
+    for (const job of jobs) console.log(`Approval ${job.runId} · ${job.approvalOf}`);
+    return jobs;
+  }
+
+  const runner = readRunner();
+  if (runner) {
+    await enqueue(runner);
+    return;
+  }
+
+  const { startDashboard } = await import("./dashboard/server.js");
+  const { TraceStore } = await import("./trace/index.js");
+  const { exitCodes } = await import("./runner.js");
+  mkdirSync("traces", { recursive: true });
+  writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
+  const stop = new AbortController();
+  const onSignal = () => stop.abort();
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  try {
+    dashboard = await startDashboard({
+      registry: { trace: new TraceStore(), kill: async () => false },
+      agent: { schedule: false }, port: 0,
+    });
+    const local = { url: dashboard.url, token: dashboard.token! };
+    writeFileSync(runnerLock, JSON.stringify(local));
+    const jobs = await enqueue(local);
+    const pending = new Set(jobs.map(job => job.runId));
+    while (pending.size && !stop.signal.aborted) {
+      const response = await fetch(`${local.url}/api/jobs`);
+      if (!response.ok) throw new Error(`Could not read approval status (HTTP ${response.status}).`);
+      for (const job of await response.json() as typeof jobs) {
+        if (!job.status || !pending.delete(job.runId)) continue;
+        console.log(`  ${job.runId} · ${job.status}`);
+        process.exitCode = Math.max(Number(process.exitCode ?? 0), exitCodes[job.status]);
+      }
+      if (pending.size) await setTimeout(100);
+    }
+    if (stop.signal.aborted) process.exitCode = exitCodes.killed;
+  } finally {
+    try {
+      await dashboard?.close();
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      unlinkSync(runnerLock);
+    }
+  }
 });
 
 cli.command("replay <runId>").action((runId: string) => replay(runId));

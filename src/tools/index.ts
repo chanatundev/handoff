@@ -7,6 +7,7 @@ import { CostTracker, createLlmClient, wrapUntrusted } from "../llm/index.js";
 import { stageNames, type StageModels } from "../llm/stages.js";
 import { AnswerInput } from "../types.js";
 import { createGate, type BrowserRoutes } from "../policy/gate.js";
+import type { ReplayField } from "../trace/replay.js";
 import { TraceStore } from "../trace/index.js";
 import { parseAtsPostingUrl } from "../search/keenable.js";
 import type {
@@ -141,7 +142,7 @@ export function createToolRegistry({
   profile: runProfile,
   smoke = false,
   llmBackend,
-  smokeFixturesDir, stages, attachment, draftContext, postingIds, autoSubmit = true, maxSubmissionsPerDay = 5, request = fetch, onSnapshotHtml, saveAnswer, useAnswer,
+  smokeFixturesDir, stages, attachment, draftContext, postingIds, autoSubmit = false, maxSubmissionsPerDay = 5, request = fetch, onSnapshotHtml, saveAnswer, useAnswer,
   search = createSearchPostings(request),
   sources = [
     { id: "triangle-youth-ai", url: config.portal1Url },
@@ -453,8 +454,10 @@ export function createToolRegistry({
                 return session.fill = emptyFill("halted_anomaly");
               }
 
+              const fields: ReplayField[] = [];
               session.fill = await fillApplication({
                 ...context, worker: (await session.worker)!, gate: session.gate, llm: session.clients.fill, trace, attachment, draft: session.draft,
+                recordFill: trace.saveReplay ? field => fields.push(field) : undefined,
                 profile, autoSubmit, opportunity: op.organizer, useAnswer,
                 alreadyOpen: session.application && op.form_url === op.url,
                 submissionContext(requiredFieldsFilled, page) {
@@ -488,6 +491,14 @@ export function createToolRegistry({
                 },
                 startUrl: op.form_url, signal: active, firstStep: step + 1, stepDelayMs,
               });
+              if (session.fill.status === "handoff_ready" && trace.saveReplay) {
+                const routes = session.routes!;
+                trace.saveReplay(context.runId, {
+                  opportunity: op, application: Boolean(session.application), isSample: profile.is_sample, fields,
+                  requests: [...routes.requests],
+                  forms: [...routes.forms].map(([url, form]) => [url, { page: form.page, fields: [...form.fields] }]),
+                });
+              }
               if (session.fill.anomalies) op.anomalies.push(...session.fill.anomalies);
               return session.fill;
             }

@@ -23,7 +23,7 @@ export function backends(env = process.env) {
 
 export const settingsSchema = z.strictObject({
   stages,
-  autoSubmit: z.boolean().default(true),
+  autoSubmit: z.boolean().default(false),
   maxSubmissionsPerDay: z.number().int().min(0).max(50).default(5),
   maxConcurrentRuns: z.number().int().min(1).max(4),
   spendCapUsd: z.number().positive(),
@@ -40,7 +40,7 @@ export function defaultSettings(): Settings {
     stages: uniformStages({
       backend: backend?.id ?? "smoke", model: backend?.models[0]?.id ?? null, effort: backend ? "low" : null,
     }),
-    autoSubmit: true, maxSubmissionsPerDay: 5, maxConcurrentRuns: 2, spendCapUsd: 0.5,
+    autoSubmit: false, maxSubmissionsPerDay: 5, maxConcurrentRuns: 2, spendCapUsd: 0.5,
     schedule: { enabled: false, intervalMinutes: 60, sources: [] },
   };
 }
@@ -71,7 +71,23 @@ export function jsonStore<T>(path: string, schema: z.ZodType<T, unknown>, defaul
 }
 
 export function settingsStore(dir: string) {
-  return jsonStore(resolve(dir, "settings.json"), settingsSchema, defaultSettings);
+  const version = 5;
+  const diskSchema = settingsSchema.extend({ settingsVersion: z.number().int().optional() });
+  const store = jsonStore(resolve(dir, "settings.json"), diskSchema, () => ({ ...defaultSettings(), settingsVersion: version }));
+  function write(settings: Settings) {
+    store.write({ ...settings, settingsVersion: version });
+    return settings;
+  }
+  return {
+    write,
+    read() {
+      const { settingsVersion, ...settings } = store.read();
+      if (settingsVersion === undefined || settingsVersion < version) {
+        return write({ ...settings, autoSubmit: false });
+      }
+      return settings;
+    },
+  };
 }
 
 const kinds = z.enum(["cv", "cover_letter", "portfolio", "transcript", "other"]);

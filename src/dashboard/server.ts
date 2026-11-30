@@ -1,3 +1,4 @@
+import { submittedBy } from "../trace/replay.js";
 import { once } from "node:events";
 import { realpath } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -99,7 +100,7 @@ export async function startDashboard(opts: {
     }
     const events = await trace.readRun(req.params.id);
     const event = events.slice().reverse().find((event) => event.type === "RUN_STATUS" && event.card);
-    if (event?.type === "RUN_STATUS") res.json(event.card);
+    if (event?.type === "RUN_STATUS") res.json({ ...event.card, submittedBy: submittedBy(events) });
     else res.sendStatus(404);
   });
   app.get("/api/runs/:id/events", async (req, res) => {

@@ -1,6 +1,7 @@
+import type { ApprovalReplay } from "./replay.js";
 import { addAbortListener } from 'node:events';
 import Database from 'better-sqlite3';
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync, closeSync, openSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { TraceEvent as EventSchema, type HandoffCard, type TraceEvent, type TraceWriter, type Profile } from '../types.js';
 
@@ -20,9 +21,9 @@ export class TraceStore implements TraceWriter {
   private runPii = new Map<string, string[]>();
   constructor(options: { dir?: string; dbPath?: string; profile?: Profile; pii?: string[] } = {}) {
     this.dir = options.dir ?? 'traces';
-    mkdirSync(this.dir, { recursive: true });
+    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const dbPath = options.dbPath ?? join(this.dir, 'handoff.sqlite');
-    mkdirSync(dirname(dbPath), { recursive: true });
+    mkdirSync(dirname(dbPath), { recursive: true, mode: 0o700 });
     this.db = new Database(dbPath);
     this.db.exec('CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, event TEXT NOT NULL)');
     const profile = options.profile ?? JSON.parse(readFileSync('fixtures/profile.json', 'utf8')) as Profile;
@@ -36,6 +37,39 @@ export class TraceStore implements TraceWriter {
     const current = this.runPii.get(runId);
     if (current) this.runPii.set(runId, orderedPii([...current, ...extra]));
   }
+  saveReplay(runId: string, replay: ApprovalReplay): void {
+    // Older installations may have created the database with the default umask.
+    // Keep raw replay values in a separate private file alongside the redacted audit.
+    const path = join(this.dir, 'approval-replays.sqlite');
+    closeSync(openSync(path, 'a', 0o600));
+    const db = new Database(path);
+    try {
+      db.exec('CREATE TABLE IF NOT EXISTS replays (run_id TEXT NOT NULL, replay TEXT NOT NULL)');
+      db.prepare('INSERT INTO replays (run_id, replay) VALUES (?, ?)').run(runId, JSON.stringify(replay));
+    } finally {
+      db.close();
+    }
+  }
+
+  readReplays(runId: string): ApprovalReplay[] {
+    const path = join(this.dir, 'approval-replays.sqlite');
+    if (!existsSync(path)) return [];
+    const db = new Database(path, { readonly: true });
+    try {
+      const exists = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'replays'").get();
+      if (!exists) return [];
+      const rows = db.prepare('SELECT replay FROM replays WHERE run_id = ? ORDER BY rowid').all(runId) as { replay: string }[];
+      return rows.map(({ replay }) => JSON.parse(replay));
+    } finally {
+      db.close();
+    }
+  }
+
+  approvalAttempted(runId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM events WHERE
+      json_extract(event, '$.tool') = 'reserve_submission' AND json_extract(event, '$.observation.approvalOf') = ? LIMIT 1`).get(runId));
+  }
+
   submissionsOn(day: string): number {
     const row = this.db.prepare(`SELECT count(*) AS total FROM events
       WHERE json_extract(event, '$.tool') = 'reserve_submission'
@@ -43,8 +77,15 @@ export class TraceStore implements TraceWriter {
     return row.total;
   }
 
-  reserveSubmission(event: TraceEvent, maxPerDay: number): boolean {
+  reserveSubmission(event: TraceEvent, maxPerDay: number): boolean | "already_attempted" {
     return this.db.transaction(() => {
+      const approval = event.observation;
+      if (approval && typeof approval === 'object' && 'approvalOf' in approval && 'approvalIndex' in approval &&
+          this.db.prepare(`SELECT 1 FROM events WHERE json_extract(event, '$.tool') = 'reserve_submission'
+            AND json_extract(event, '$.observation.approvalOf') = ?
+            AND json_extract(event, '$.observation.approvalIndex') = ? LIMIT 1`).get(approval.approvalOf, approval.approvalIndex)) {
+        return 'already_attempted' as const;
+      }
       if (this.submissionsOn(event.timestamp.slice(0, 10)) >= maxPerDay) return false;
       this.append(event);
       return true;
@@ -92,11 +133,12 @@ export class TraceStore implements TraceWriter {
       };
     }
     const card = parsed.type === 'RUN_STATUS' ? parsed.card : undefined;
+    const internalEvent = parsed.type === 'STEP' && (parsed.tool === 'reserve_submission' || parsed.tool === 'approval_submitted');
     const safe = EventSchema.parse({
       ...parsed,
-      tool: parsed.tool === 'reserve_submission' ? parsed.tool : redact(parsed.tool),
+      tool: internalEvent ? parsed.tool : redact(parsed.tool),
       input,
-      observation: redact(parsed.observation),
+      observation: internalEvent ? parsed.observation : redact(parsed.observation),
       decision: parsed.decision && { ...parsed.decision, reason: redact(parsed.decision.reason) },
       error: redact(parsed.error),
       ...(card ? { card: redactCard(card) } : {}),

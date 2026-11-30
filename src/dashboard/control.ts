@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import express, { type ErrorRequestHandler } from "express";
 import multer from "multer";
 import { z } from "zod";
+import { runApproval } from "../tools/approve.js";
 import { runSource } from "../runner.js";
 import { stages } from "../llm/stages.js";
 import { createToolRegistry } from "../tools/index.js";
@@ -15,16 +16,18 @@ import { answerInput, backends, profileInput, profileStore, settingsSchema, sett
 
 export interface AgentOptions {
   dir?: string;
+  schedule?: boolean;
   run?: ExecuteJob;
   fetch?: typeof fetch;
   backend?: typeof createLlmClient;
 }
 
 const jobsInput = z.strictObject({ sources: z.array(z.string()).min(1), stages: stages.partial().optional(), postings: z.record(z.string(), z.array(z.string().min(1)).min(1).max(3)).optional() });
+const approvalInput = z.strictObject({ runIds: z.array(z.string().regex(/^[a-zA-Z0-9_-]+$/)).min(1).max(50) });
 const killInput = z.strictObject({ runId: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional() });
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 + 1, files: 1, fields: 1, parts: 3 } });
 
-export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: request = fetch, backend }: AgentOptions) {
+export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: request = fetch, backend, schedule = true }: AgentOptions) {
   const sources = sourceStore(dir);
   const search = createSearchPostings(request);
   const knownSources = (ids: string[]) => ids.every(id => sources.list().some(source => source.id === id));
@@ -36,6 +39,10 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     const { pii, ...options } = profile.forRun();
     const unredact = trace.setRunProfile?.(job.runId, options.profile, pii);
     try {
+      if (job.approvalOf) return await runApproval({
+        runId: job.runId, approvalOf: job.approvalOf, trace, profile: options.profile,
+        signal, spendCapUsd, maxSubmissionsPerDay: settings.maxSubmissionsPerDay,
+      });
       const source = sources.list().find(item => item.id === job.source && item.enabled);
       if (!source) throw new Error("Source is unavailable");
       const registry = createToolRegistry({
@@ -68,7 +75,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     if (!knownSources(parsed.data.schedule.sources)) return res.status(400).json(invalid("Unknown schedule source"));
     const changed = JSON.stringify(settings.schedule) !== JSON.stringify(parsed.data.schedule);
     settings = store.write(parsed.data);
-    if (changed) scheduler.reset();
+    if (changed && schedule) scheduler.reset();
     manager.pump();
     res.json(settings);
   });
@@ -126,6 +133,15 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
       return res.status(400).json(invalid("Posting selections must belong to selected sources"));
     }
     res.status(202).json({ jobs: manager.enqueue(selected, parsed.data.stages ?? {}, "manual", postingIds) });
+  });
+  router.post("/submit", express.json(), async (req, res) => {
+    const parsed = approvalInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    const ids = [...new Set(parsed.data.runIds)];
+    if (ids.length !== parsed.data.runIds.length) return res.status(400).json(invalid("Duplicate run ids"));
+    const result = await manager.approve(ids);
+    if (result.error) return res.status(400).json(invalid(result.error));
+    res.status(202).json({ jobs: result.jobs });
   });
   router.get("/schedule", (_req, res) => res.json(scheduler.snapshot()));
   router.post("/kill", express.json(), async (req, res) => {
@@ -209,7 +225,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   });
 
   return {
-    token, router, start: scheduler.reset,
+    token, router, start() { if (schedule) scheduler.reset(); },
     renderIndex(path: string) {
       const html = readFileSync(path, "utf8").replace(/<meta\b[^>]*\bname=["']handoff-token["'][^>]*>/gi, "");
       return html.replace(/<head(?:\s[^>]*)?>/i, match => `${match}\n  <meta name="handoff-token" content="${token}">`);

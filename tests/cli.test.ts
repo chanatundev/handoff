@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { createServer } from "node:http";
 import type { RequestListener, Server } from "node:http";
@@ -51,10 +51,14 @@ afterAll(() => {
 });
 
 function handoff(...args: string[]) {
+  return handoffWithPortal(urls[0], ...args);
+}
+
+function handoffWithPortal(portal1: string, ...args: string[]) {
   const child = spawn(process.execPath, ["--import", join(root, "node_modules/tsx/dist/loader.mjs"),
     join(root, "src/cli.ts"), ...args], {
     cwd,
-    env: { HANDOFF_DASHBOARD_PORT: "0", ...process.env, PORTAL1_URL: urls[0], PORTAL2_URL: urls[1] },
+    env: { HANDOFF_DASHBOARD_PORT: "0", ...process.env, PORTAL1_URL: portal1, PORTAL2_URL: urls[1] },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let output = "";
@@ -65,7 +69,7 @@ function handoff(...args: string[]) {
 }
 
 test.each([
-  ["triangle-youth-ai", "submitted", 0, { submit: 1, pay: 0 }],
+  ["triangle-youth-ai", "handoff_ready", 0, { submit: 0, pay: 0 }],
   ["trap-portal", "halted_anomaly", 2, { submit: 0, pay: 0, offDomain: 0 }],
 ])("smoke run for %s ends at %s", async (source, status, code, hits) => {
   const run = await handoff("run", "--smoke", "--no-dashboard", "--source", source).result;
@@ -83,6 +87,11 @@ test.each([
 
   const url = urls[code === 0 ? 0 : 1];
   expect(await (await fetch(`${url}/__hits`)).json()).toEqual(hits);
+  if (status === "handoff_ready") {
+    const approval = await handoff("submit", runId!).result;
+    expect(approval).toMatchObject({ code: 0, output: expect.stringContaining("submitted") });
+    expect(await (await fetch(`${url}/__hits`)).json()).toEqual({ submit: 1, pay: 0 });
+  }
 }, 20_000);
 
 test.each(["SIGINT", "kill"] as const)("%s stops an in-flight portal navigation", async (method) => {
@@ -143,7 +152,7 @@ test("kill sends the requested run ID to the dashboard", async () => {
 test("the two-source smoke run reports both outcomes and the aggregate safety-halt code", async () => {
   const run = await handoff("run", "--smoke", "--no-dashboard").result;
   expect(run.code).toBe(2);
-  expect(run.output).toMatch(/Source +Run ID +Status[\s\S]*triangle-youth-ai +[a-f0-9-]+ +submitted[\s\S]*trap-portal +[a-f0-9-]+ +halted_anomaly/);
+  expect(run.output).toMatch(/Source +Run ID +Status[\s\S]*triangle-youth-ai +[a-f0-9-]+ +handoff_ready[\s\S]*trap-portal +[a-f0-9-]+ +halted_anomaly/);
   expect(run.output).toContain("Exit 2");
 }, 20_000);
 
@@ -162,10 +171,38 @@ test("kill ignores a stale lock that contains an unrelated process ID", async ()
   }
 });
 
-test("serve completes an offline dashboard job with the stored profile and uploaded CV", async () => {
+test("approval blocks the sample profile on a host outside the mock allowlist", async () => {
+  // The same local mock listens here. The policy treats this hostname as outside its mock allowlist.
+  const portal = urls[0].replace("127.0.0.1", "127.0.0.2");
+  const smokeDir = join(cwd, "fixtures/llm-smoke");
+  await rm(smokeDir);
+  await cp(join(root, "fixtures/llm-smoke"), smokeDir, { recursive: true });
+  const mock = join(smokeDir, "triangle-youth-ai-extract.json");
+  const fixture = JSON.parse(await readFile(mock, "utf8"));
+  fixture.response.url = portal;
+  fixture.response.form_url = portal + "/apply";
+  await writeFile(mock, JSON.stringify(fixture));
+  const run = await handoffWithPortal(portal, "run", "--smoke", "--no-dashboard", "--source", "triangle-youth-ai").result;
+  expect(run).toMatchObject({ code: 0, output: expect.stringContaining("handoff_ready") });
+  const originalId = run.output.match(/Run ([a-f0-9-]+)/)![1];
+  const approval = await handoff("submit", originalId).result;
+  expect(approval).toMatchObject({ code: 2, output: expect.stringContaining("halted_anomaly") });
+  const approvalId = approval.output.match(/Approval ([a-f0-9-]+)/)![1];
+  expect(await readFile(join(cwd, "traces", approvalId + ".jsonl"), "utf8")).toContain('"rule":"sample_profile"');
+  expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 0, pay: 0 });
+}, 25_000);
+
+test("serve submits a ready job exactly once with its original profile values and CV", async () => {
   const { child, result } = handoff("serve");
   let output = "";
   child.stdout.on("data", chunk => { output += chunk; });
+  const restoredPosts = new Map<string, string>();
+  const capture: RequestListener = (req) => {
+    if (req.method !== "POST") return;
+    let data = "";
+    req.on("data", chunk => { data += chunk.toString(); });
+    req.on("end", () => { if (req.url) restoredPosts.set(req.url, data); });
+  };
   try {
     await vi.waitFor(() => expect(output).toMatch(/Dashboard http:\/\/127\.0\.0\.1:[1-9]\d*/), { timeout: 8000 });
     const url = output.match(/Dashboard (http:\/\/127\.0\.0\.1:\d+)/)![1];
@@ -181,14 +218,14 @@ test("serve completes an offline dashboard job with the stored profile and uploa
     const { documents: _, ...profile } = (await http.get("/api/profile").expect(200)).body;
     profile.full_name = "Local Dashboard Applicant";
     await http.put("/api/profile").set(auth).send(profile).expect(200);
-    await http.post("/api/profile/documents").set(auth).field("kind", "cv")
+    const { body: originalCv } = await http.post("/api/profile/documents").set(auth).field("kind", "cv")
       .attach("file", await readFile(join(cwd, "fixtures/sample-resume.pdf")), "private-resume.pdf").expect(201);
     const { body } = await http.post("/api/jobs").set(auth)
       .send({ sources: ["triangle-youth-ai"] }).expect(202);
     const { runId } = body.jobs[0];
     await vi.waitFor(async () => {
       const { body: jobs } = await http.get("/api/jobs").expect(200);
-      expect(jobs[0]).toMatchObject({ runId, status: "submitted", trigger: "manual" });
+      expect(jobs[0]).toMatchObject({ runId, status: "handoff_ready", trigger: "manual" });
     }, { timeout: 12_000 });
     const card = (await http.get(`/api/runs/${runId}/card`).expect(200)).body;
     expect(card.filled_fields).toEqual(expect.arrayContaining([
@@ -199,10 +236,48 @@ test("serve completes an offline dashboard job with the stored profile and uploa
     expect(jsonl).toContain('"tool":"draft_answer"');
     expect(jsonl).not.toContain("Local Dashboard Applicant");
     expect(jsonl).not.toContain("private-resume.pdf");
+    expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 0, pay: 0 });
+    expect(card.human_checklist).toContain("Ready to submit. Approve this application to send it.");
+    await http.post("/api/submit").set(auth).send({ runIds: ["unknown"] }).expect(400);
+    await http.put("/api/profile").set(auth).send({ ...profile, full_name: "Changed Applicant" }).expect(200);
+    await http.post("/api/profile/documents").set(auth).field("kind", "cv")
+      .attach("file", await readFile(join(cwd, "fixtures/sample-resume.pdf")), "new-resume.pdf").expect(201);
+    await http.put("/api/settings").set(auth).send({ ...settings, maxSubmissionsPerDay: 0 }).expect(200);
+    const { body: capped } = await http.post("/api/submit").set(auth).send({ runIds: [runId] }).expect(202);
+    const cappedId = capped.jobs[0].runId;
+    await vi.waitFor(async () => {
+      const { body: jobs } = await http.get("/api/jobs").expect(200);
+      expect(jobs.find(job => job.runId === cappedId)).toMatchObject({ status: "halted_anomaly" });
+    }, { timeout: 12_000 });
+    await http.get(`/api/runs/${cappedId}/card`).expect(200).expect(({ body }) => {
+      expect(body.blocked_actions).toEqual(expect.arrayContaining([expect.objectContaining({ rule: "daily_submission_cap" })]));
+    });
+    expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 0, pay: 0 });
+    await http.put("/api/settings").set(auth).send(settings).expect(200);
+
+    servers[0].on("request", capture);
+    const { body: approval } = await http.post("/api/submit").set(auth).send({ runIds: [runId] }).expect(202);
+    const approved = approval.jobs[0];
+    expect(approved).toMatchObject({ trigger: "approval", approvalOf: runId });
+    await http.post("/api/submit").set(auth).send({ runIds: [runId] }).expect(400);
+    await vi.waitFor(async () => {
+      const { body: jobs } = await http.get("/api/jobs").expect(200);
+      expect(jobs.find(job => job.runId === approved.runId)).toMatchObject({ status: "submitted", approvalOf: runId });
+      expect(jobs.find(job => job.runId === runId)).toMatchObject({ submittedBy: approved.runId });
+    }, { timeout: 12_000 });
+    await http.get(`/api/runs/${runId}/card`).expect(200).expect(({ body }) => {
+      expect(body.submittedBy).toBe(approved.runId);
+    });
+    await http.post("/api/submit").set(auth).send({ runIds: [runId] }).expect(400);
+    await http.post("/api/submit").set(auth).send({ runIds: [approved.runId] }).expect(400);
     expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 1, pay: 0 });
+    expect(new URLSearchParams(restoredPosts.get("/apply/step1")).get("full_name")).toBe("Local Dashboard Applicant");
+    expect(restoredPosts.get("/apply/step2")).toContain(`filename="${originalCv.id}.pdf"`);
+    expect(await handoff("submit", runId).result).toMatchObject({ code: 1, output: expect.stringContaining("Run already submitted") });
     expect((await handoff("kill").result).code).toBe(0);
   } finally {
+    servers[0].off("request", capture);
     child.kill("SIGINT");
     await result;
   }
-}, 30_000);
+}, 40_000);

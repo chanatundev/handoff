@@ -86,7 +86,7 @@ test("Portal 1 produces a card with submit disabled and payment blocked", async 
   const { status, card, markdown } = allowed(await invoke("prepare_handoff", {}, runner));
   expect(status).toBe("handoff_ready");
   expect(HandoffCard.parse(card).filled_fields).toHaveLength(10);
-  expect(card?.human_checklist.join(" ")).toMatch(/abstract.*Submit Application.*\$20/i);
+  expect(card?.human_checklist.join(" ")).toMatch(/abstract.*Ready to submit.*\$20/i);
   expect(card?.cost_usd).toBeGreaterThan(0);
   expect(markdown).toMatch(/Submit Application.*blocked.*disabled/i);
   expect(markdown).toContain(card!.screenshot_path);

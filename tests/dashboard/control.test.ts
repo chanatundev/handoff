@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { AgentOptions } from "../../src/dashboard/control.js";
 import { startDashboard } from "../../src/dashboard/server.js";
 import { createScheduler } from "../../src/dashboard/jobs.js";
-import { backends, defaultSettings } from "../../src/dashboard/stores.js";
+import { backends, defaultSettings, settingsStore } from "../../src/dashboard/stores.js";
 import { TraceStore } from "../../src/trace/index.js";
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -29,7 +29,7 @@ async function setup(options: Pick<AgentOptions, "fetch" | "backend"> = {}) {
   const http = request(server.url);
   const page = await http.get("/");
   const token = page.text.match(/<meta name="handoff-token" content="([^"]+)">/)?.[1] ?? "";
-  return { dir, run, http, token, url: server.url };
+  return { dir, run, http, token, trace, url: server.url };
 }
 
 test("validates a full settings replacement and persists valid settings", async () => {
@@ -201,7 +201,7 @@ test("lists disabled official boards, validates source targets, filters postings
   await http.post("/api/jobs").set(auth).send({
     sources: [source.id], postings: { [source.id]: ["1"] },
   }).expect(202);
-  await vi.waitFor(() => expect(run.mock.calls[0]?.[3]).toMatchObject({ postingIds: ["1"], autoSubmit: true, maxSubmissionsPerDay: 5 }));
+  await vi.waitFor(() => expect(run.mock.calls[0]?.[3]).toMatchObject({ postingIds: ["1"], autoSubmit: false, maxSubmissionsPerDay: 5 }));
   await http.put("/api/sources/acme-labs").set(auth).send({ enabled: false }).expect(200, { ...source, enabled: false });
   await http.delete("/api/sources/acme-labs").set(auth).expect(204);
   await http.get("/api/sources/acme-labs/postings").expect(404);
@@ -331,4 +331,42 @@ test("ships the verified job boards as enabled builtin sources", async () => {
   expect(boards.length).toBeGreaterThan(100);
   expect(new Set(sources.map(source => source.id)).size).toBe(sources.length);
   expect(boards.every(board => board.builtin && board.enabled)).toBe(true);
+});
+
+test.each([undefined, 4])("migrates v4 opt-in once (version %s) and preserves a later explicit opt-in", async settingsVersion => {
+  const { dir } = await setup();
+  const path = join(dir, "settings.json");
+  const old = { ...defaultSettings(), autoSubmit: true, maxSubmissionsPerDay: 7, settingsVersion };
+  await writeFile(path, JSON.stringify(old));
+  const store = settingsStore(dir);
+  expect(store.read()).toMatchObject({ autoSubmit: false, maxSubmissionsPerDay: 7 });
+  expect(JSON.parse(await readFile(path, "utf8"))).toMatchObject({ settingsVersion: 5, autoSubmit: false });
+  store.write({ ...store.read(), autoSubmit: true });
+  expect(settingsStore(dir).read().autoSubmit).toBe(true);
+});
+
+test("rejects a running original and kills a queued approval before execution", async () => {
+  const { http, token, trace, run } = await setup();
+  const auth = { "X-Handoff-Token": token };
+  const settings = (await http.get("/api/settings").expect(200)).body;
+  await http.put("/api/settings").set(auth).send({ ...settings, maxConcurrentRuns: 1 }).expect(200);
+  const { body } = await http.post("/api/jobs").set(auth).send({ sources: ["triangle-youth-ai"] }).expect(202);
+  const active = body.jobs[0].runId;
+  await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
+  await http.post("/api/submit").set(auth).send({ runIds: [active] }).expect(400);
+  await trace.write({
+    type: "RUN_STATUS", runId: "ready", status: "handoff_ready", timestamp: new Date().toISOString(),
+    step: null, tool: null, input: null, observation: null, decision: null, policy_result: null,
+    cost_usd: 0, screenshot_path: null, error: null,
+  });
+  await http.post("/api/submit").set(auth).send({ runIds: ["ready", "unknown"] }).expect(400);
+  await http.post("/api/submit").set(auth).send({ runIds: ["ready", "ready"] }).expect(400);
+  const { body: approval } = await http.post("/api/submit").set(auth).send({ runIds: ["ready"] }).expect(202);
+  expect(approval.jobs[0]).toMatchObject({ state: "queued", trigger: "approval", approvalOf: "ready" });
+  await http.post("/api/kill").set(auth).send({ runId: approval.jobs[0].runId }).expect(204);
+  await http.post("/api/kill").set(auth).send({}).expect(204);
+  expect(run).toHaveBeenCalledTimes(1);
+  expect((await http.get("/api/jobs").expect(200)).body).toContainEqual(expect.objectContaining({
+    runId: approval.jobs[0].runId, status: "killed", approvalOf: "ready",
+  }));
 });
