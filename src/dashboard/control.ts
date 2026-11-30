@@ -194,11 +194,12 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
       res.set("Content-Disposition", "inline");
       if (file.doc.mime !== "application/pdf") res.set("Content-Security-Policy", "sandbox");
       res.type(file.doc.mime);
-      return res.sendFile(file.path, error => {
+      // The path is built from a server-generated id, so hidden parent folders (.handoff, ~/.x) are fine.
+      return res.sendFile(file.path, { dotfiles: "allow" }, error => {
         if (error) next(error);
       });
     }
-    res.download(file.path, file.doc.filename, error => {
+    res.download(file.path, file.doc.filename, { dotfiles: "allow" }, error => {
       if (error) next(error);
     });
   });
