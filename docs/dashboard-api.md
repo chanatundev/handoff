@@ -131,6 +131,10 @@ Supersedes v3 where they conflict. Product decisions from the owner:
   the application flow for the current opportunity, and to stop with status
   `halted_anomaly` and a `needs_help` reason when unsure. The existing
   injection / anomaly detectors still halt runs. Step and spend caps stay.
+- Before acting, the shared policy gate checks eligibility, anomaly flags,
+  required fields, and the registrable domain of the current application flow.
+  Send email also requires a recipient observed on the opportunity's own page.
+  Application sends share a UTC daily cap tracked in the trace store.
 - A run that submits ends with new status **`submitted`** (exit code 0).
   `handoff_ready` still means "filled, waiting for you to submit".
 
@@ -141,6 +145,7 @@ type RunStatus = "submitted" | "handoff_ready" | "halted_anomaly" | "killed" | "
 
 interface Settings {           // v3 fields plus:
   autoSubmit: boolean;         // default true
+  maxSubmissionsPerDay: number; // integer 0..50, default 5, UTC day
 }
 
 type SourceKind = "mock" | "greenhouse" | "lever" | "ashby" | "url";
@@ -179,6 +184,11 @@ interface Profile {            // v3 minus allowed_domains; plus:
                                    // to entries with opportunity null, category guessed
 }
 ```
+
+The existing card response adds optional `submission` with
+`submittedAt`, `confirmationText`, and `screenshotPath`. A batch can include
+earlier application cards in `additional_applications`. Blocked controls can
+include a `rule` code alongside the human-readable reason.
 
 ## Endpoints (new / changed)
 

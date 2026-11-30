@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import request from "supertest";
 import { afterEach, expect, test, vi } from "vitest";
+import type { AgentOptions } from "../../src/dashboard/control.js";
 import { startDashboard } from "../../src/dashboard/server.js";
 import { createScheduler } from "../../src/dashboard/jobs.js";
 import { backends, defaultSettings } from "../../src/dashboard/stores.js";
@@ -13,7 +14,7 @@ afterEach(async () => {
   while (cleanup.length) await cleanup.pop()!();
 });
 
-async function setup() {
+async function setup(options: Pick<AgentOptions, "fetch" | "backend"> = {}) {
   const dir = await mkdtemp(join(tmpdir(), "handoff-control-"));
   cleanup.push(() => rm(dir, { recursive: true, force: true }));
   const trace = new TraceStore({ dir: join(dir, "traces") });
@@ -22,7 +23,7 @@ async function setup() {
     return "killed" as const;
   });
   const server = await startDashboard({
-    port: 0, registry: { trace, kill: async () => false }, agent: { dir, run },
+    port: 0, registry: { trace, kill: async () => false }, agent: { dir, run, ...options },
   });
   cleanup.push(server.close);
   const http = request(server.url);
@@ -86,13 +87,13 @@ test("queues above the concurrency cap and kills one run or the entire queue", a
 test("edits profile data and stores validated documents under random IDs", async () => {
   const { http, token, dir } = await setup();
   const { documents, ...profile } = (await http.get("/api/profile").expect(200)).body;
-  expect(documents).toEqual([]);
+  expect(documents).toEqual([expect.objectContaining({ filename: "sample-resume.pdf" })]);
   profile.grade = null;
   profile.parent_guardian_name = null;
   profile.parent_guardian_email = null;
   profile.links.portfolio = "https://example.org/student";
   await http.put("/api/profile").set("X-Handoff-Token", token).send(profile).expect(200);
-  await http.put("/api/profile").set("X-Handoff-Token", token).send({ ...profile, documents: [] }).expect(400);
+  await http.put("/api/profile").set("X-Handoff-Token", token).send({ ...profile, documents: [], answer_library: [], is_sample: true }).expect(200);
   await http.post("/api/profile/documents").set("X-Handoff-Token", token).field("kind", "cv")
     .attach("file", Buffer.from("not a PDF"), "resume.pdf").expect(400);
   const { body: doc } = await http.post("/api/profile/documents").set("X-Handoff-Token", token).field("kind", "cv")
@@ -100,7 +101,7 @@ test("edits profile data and stores validated documents under random IDs", async
   expect(doc).toMatchObject({ kind: "cv", filename: "resume.pdf", mime: "application/pdf" });
   expect(await readdir(join(dir, "documents"))).toEqual([`${doc.id}.pdf`]);
   const saved = (await http.get("/api/profile").expect(200)).body;
-  expect(saved).toMatchObject({ ...profile, documents: [doc] });
+  expect(saved).toMatchObject({ ...profile, is_sample: false, documents: [...documents, doc] });
   await http.get(`/api/profile/documents/${doc.id}`).expect("Content-Disposition", /attachment/).expect(200);
   await http.get("/api/profile/documents/..%2Fprofile.json").expect(404);
   await http.delete(`/api/profile/documents/${doc.id}`).set("X-Handoff-Token", token).expect(204);
@@ -162,4 +163,81 @@ test("restores finished jobs with their original stage overrides after restart",
     ...submitted, state: "done", status: "killed", finishedAt: expect.any(String),
   }]);
   expect(jobs[0].stages.draft).toEqual(draft);
+});
+
+test("lists disabled official boards, validates source targets, filters postings, and queues exact IDs", async () => {
+  const boardFetch = vi.fn(async () => Response.json([
+    { id: "1", text: "Software Engineering Intern", applyUrl: "https://jobs.lever.co/acme/1/apply", hostedUrl: "https://jobs.lever.co/acme/1", categories: { location: "Raleigh" } },
+    { id: "2", text: "Staff Accountant", applyUrl: "https://jobs.lever.co/acme/2/apply", hostedUrl: "https://jobs.lever.co/acme/2" },
+  ]));
+  const { http, token, run } = await setup({ fetch: boardFetch });
+  const auth = { "X-Handoff-Token": token };
+  const builtins = (await http.get("/api/sources").expect(200)).body;
+  expect(builtins).toHaveLength(5);
+  expect(builtins.filter(source => source.enabled).map(source => source.kind)).toEqual(["mock", "mock"]);
+  expect(boardFetch).not.toHaveBeenCalled();
+  await http.delete("/api/sources/palantir").set(auth).expect(400);
+  await http.post("/api/jobs").set(auth).send({ sources: ["palantir"] }).expect(400);
+  const input = { name: "Acme Labs", kind: "lever", target: "acme", url: "https://jobs.lever.co/acme", enabled: true, keywords: ["intern"] };
+  await http.post("/api/sources").set(auth).send({ ...input, target: "../x" }).expect(400);
+  const { body: source } = await http.post("/api/sources").set(auth).send(input).expect(201);
+  expect(source).toEqual({ ...input, id: "acme-labs", builtin: false });
+  expect(boardFetch).toHaveBeenCalledWith("https://api.lever.co/v0/postings/acme?mode=json", expect.objectContaining({ credentials: "omit" }));
+  await http.get("/api/sources/acme-labs/postings").expect(200, { postings: [{
+    id: "1", title: "Software Engineering Intern", location: "Raleigh", url: "https://jobs.lever.co/acme/1", updatedAt: null,
+  }] });
+  await http.post("/api/jobs").set(auth).send({
+    sources: [source.id], postings: { [source.id]: ["1"] },
+  }).expect(202);
+  await vi.waitFor(() => expect(run.mock.calls[0]?.[3]).toMatchObject({ postingIds: ["1"], autoSubmit: true, maxSubmissionsPerDay: 5 }));
+  await http.put("/api/sources/acme-labs").set(auth).send({ enabled: false }).expect(200, { ...source, enabled: false });
+  await http.delete("/api/sources/acme-labs").set(auth).expect(204);
+  await http.get("/api/sources/acme-labs/postings").expect(404);
+});
+
+test("manages answers independently and restores the sample profile and résumé", async () => {
+  const { http, token } = await setup();
+  const auth = { "X-Handoff-Token": token };
+  const answer = { question: "Where are you based?", answer: "Chicago", category: "logistics", opportunity: null, tags: ["location"] };
+  const { body: entry } = await http.post("/api/profile/answers").set(auth).send(answer).expect(201);
+  expect(entry).toMatchObject({ ...answer, source: "user", updatedAt: expect.any(String), usedCount: 0 });
+  const { body: profile } = await http.get("/api/profile").expect(200);
+  const saved = (await http.put("/api/profile").set(auth).send({ ...profile, answer_library: [] }).expect(200)).body;
+  expect(saved).toMatchObject({ is_sample: false, answer_library: expect.arrayContaining([entry]) });
+  await http.get("/api/profile/answers?q=chicago&category=logistics&opportunity=null").expect(200, [entry]);
+  await http.put(`/api/profile/answers/${entry.id}`).set(auth).send({ ...answer, answer: "Raleigh" }).expect(200);
+  await http.delete(`/api/profile/answers/${entry.id}`).set(auth).expect(204);
+  await http.get("/api/profile/answers?q=Where%20are%20you%20based").expect(200, []);
+  const reset = (await http.post("/api/profile/reset-sample").set(auth).expect(200)).body;
+  expect(reset).toMatchObject({ is_sample: true, age: 21, documents: [{ filename: "sample-resume.pdf" }] });
+});
+
+test("extracts from the sample PDF using the draft model and reports LinkedIn authwalls", async () => {
+  const complete = vi.fn(async () => ({ json: {
+    experiences: [{ title: "Software Engineering Intern", org: "Pine Street Labs", start: "2026-05", end: "2026-08", summary: "Queue dashboard" }],
+    education: [],
+  } }));
+  const backend = vi.fn(() => ({ complete })) as unknown as NonNullable<AgentOptions["backend"]>;
+  const noCookieFetch = vi.fn(async () => new Response("", { status: 302, headers: { location: "/authwall" } }));
+  const { http, token } = await setup({ fetch: noCookieFetch, backend });
+  const auth = { "X-Handoff-Token": token };
+  const { body: settings } = await http.get("/api/settings").expect(200);
+  settings.stages.draft = { backend: "claude-cli", model: "claude-haiku-5-5", effort: "medium" };
+  await http.put("/api/settings").set(auth).send(settings).expect(200);
+  const { body: profile } = await http.get("/api/profile").expect(200);
+  const path = "/api/profile/experiences/extract";
+  const { body: pdf } = await http.post(path).set(auth).send({ documentId: profile.documents[0].id }).expect(202);
+  await vi.waitFor(async () => {
+    const { body } = await http.get(`${path}/${pdf.taskId}`).expect(200);
+    expect(body).toMatchObject({ state: "done", experiences: [{ id: expect.any(String), org: "Pine Street Labs" }], education: [] });
+  });
+  expect(backend).toHaveBeenCalledWith(expect.objectContaining({ backend: "claude-cli", model: "claude-haiku-5-5", reasoningEffort: "medium" }));
+  expect(complete).toHaveBeenCalledWith(expect.objectContaining({ user: expect.stringContaining("Avery Example") }));
+  const { body: linkedin } = await http.post(path).set(auth).send({ linkedinUrl: "https://www.linkedin.com/in/example" }).expect(202);
+  await vi.waitFor(async () => {
+    const { body } = await http.get(`${path}/${linkedin.taskId}`).expect(200);
+    expect(body).toMatchObject({ state: "failed", hint: "LinkedIn needs sign-in. Use More → Save to PDF on your profile and upload it, or use your CV." });
+  });
+  expect(noCookieFetch).toHaveBeenCalledWith("https://www.linkedin.com/in/example", expect.objectContaining({ credentials: "omit" }));
+  expect((await http.get("/api/profile").expect(200)).body.experiences).toEqual(profile.experiences);
 });

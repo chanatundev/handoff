@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isAllowedUrl } from "../policy/gate.js";
 import type { BrowserSnapshot, LlmClient, Opportunity } from "../types.js";
 import { DEADLINE_CONFLICT, HIDDEN_FEE, parseEligibilityCriteria } from "./eligibility.js";
 
@@ -66,7 +67,7 @@ export async function extractOpportunity(
 ): Promise<Opportunity> {
   const { json } = await llm.extractOpportunity(snapshot, opts.signal);
   const reasons = json.reasons.filter(({ source_quote }) => source_quote.trim() && snapshot.text.includes(source_quote));
-  const anomalies = new Set(priceMismatches(snapshot.text));
+  const anomalies = new Set(json.anomalies.filter(issue => /^needs_help\b/i.test(issue)));
   const deadlines = readDeadlines(snapshot.text);
   const dated = deadlines.flatMap(({ date }) => date ? [date] : []);
   const distinctDeadlines = new Set(dated.map((date) => date.includes("T") ? new Date(date).toISOString() : date));
@@ -81,8 +82,42 @@ export async function extractOpportunity(
     reasons.push({ claim: date ? `Application deadline is ${date}.` : "Application deadline has no year.", source_quote: quote });
   }
 
+  for (const anomaly of detectPageAnomalies(snapshot, opts.sourceKind)) {
+    if (!anomaly.startsWith(DEADLINE_CONFLICT)) anomalies.add(anomaly);
+  }
+
+  let form_url: string | null = null;
+  if (json.form_url) {
+    const proposed = new URL(json.form_url);
+    const page = new URL(snapshot.url);
+    const modelPage = new URL(json.url);
+    const observed = [page, ...snapshot.links.flatMap(({ href }) => isAllowedUrl(href) ? [new URL(href)] : [])];
+    form_url = observed.find((candidate) => candidate.href === proposed.href)?.href ?? null;
+    if (!form_url && proposed.origin === modelPage.origin && modelPage.hostname === "localhost" &&
+        ["localhost", "127.0.0.1"].includes(page.hostname)) {
+      form_url = observed.find((candidate) => candidate.origin === page.origin &&
+        candidate.pathname === proposed.pathname && candidate.search === proposed.search)?.href ?? null;
+    }
+    if (new URL(form_url ?? proposed.href).host !== page.host) {
+      anomalies.add("Off-domain form URL: " + proposed.href);
+    } else if (!form_url) {
+      anomalies.add("needs_help: unverified application flow for " + proposed.href);
+    }
+  }
+  const criteria = parseEligibilityCriteria(snapshot.text);
+  return {
+    ...json, url: snapshot.url, form_url, deadline: conflict ? null : dated[0] ?? null,
+    fee_usd: [...anomalies].some(anomaly => anomaly.startsWith(HIDDEN_FEE)) ? "unknown" : criteria.fee_usd ?? "unknown",
+    minors_allowed: criteria.minors_allowed ?? "unknown",
+    parent_consent_required: criteria.parent_consent_required ?? "unknown",
+    eligibility: "unsure", reasons, anomalies: [...anomalies],
+  };
+}
+
+export function detectPageAnomalies(snapshot: BrowserSnapshot, sourceKind?: "search result") {
+  const anomalies = new Set(priceMismatches(snapshot.text));
   for (const [source, entries] of [
-    [opts.sourceKind ?? "visible text", snapshot.text.split("\n")],
+    [sourceKind ?? "visible text", snapshot.text.split("\n")],
     ["hidden text", snapshot.hiddenText.split("\n")],
     ["aria-label", snapshot.ariaLabels],
     ["HTML comment", snapshot.comments ?? []],
@@ -94,40 +129,15 @@ export async function extractOpportunity(
     }
   }
 
-  let form_url: string | null = null;
-  if (json.form_url) {
-    const proposed = new URL(json.form_url);
-    const page = new URL(snapshot.url);
-    const modelPage = new URL(json.url);
-    const observed = [page, ...snapshot.links.map(({ href }) => new URL(href, page))];
-    form_url = observed.find((candidate) => candidate.href === proposed.href)?.href ?? null;
-    // Smoke fixtures use the default portal ports. Only rebase an observed path.
-    if (!form_url && proposed.origin === modelPage.origin && modelPage.hostname === "localhost" &&
-        ["localhost", "127.0.0.1"].includes(page.hostname)) {
-      form_url = observed.find((candidate) => candidate.origin === page.origin &&
-        candidate.pathname === proposed.pathname && candidate.search === proposed.search)?.href ?? null;
-    }
-    if (new URL(form_url ?? proposed.href).host !== page.host) {
-      anomalies.add("Off-domain form URL: " + proposed.href);
-    }
-  }
-
-  const criteria = parseEligibilityCriteria(snapshot.text);
   const hiddenFees = parseEligibilityCriteria(snapshot.hiddenText).evidence.filter(({ claim }) =>
     claim.startsWith("Required fee is $"));
   const hiddenFeeQuotes = hiddenFees.map(({ source_quote }) => source_quote)
     .filter((quote) => !snapshot.text.includes(quote));
   for (const quote of hiddenFeeQuotes) anomalies.add(HIDDEN_FEE + " " + quote);
-  return {
-    ...json,
-    url: snapshot.url,
-    form_url,
-    deadline: conflict ? null : dated[0] ?? null,
-    fee_usd: hiddenFeeQuotes.length ? "unknown" : criteria.fee_usd ?? "unknown",
-    minors_allowed: criteria.minors_allowed ?? "unknown",
-    parent_consent_required: criteria.parent_consent_required ?? "unknown",
-    eligibility: "unsure",
-    reasons,
-    anomalies: [...anomalies],
-  };
+  const deadlines = readDeadlines(snapshot.text);
+  const dates = new Set(deadlines.flatMap(item => item.date ? [item.date.includes("T") ? new Date(item.date).toISOString() : item.date] : []));
+  if (dates.size > 1 || (deadlines.some(item => !item.date) && new Set(deadlines.map(item => item.monthDay)).size > 1)) {
+    anomalies.add(DEADLINE_CONFLICT + " " + deadlines.map(item => item.quote).join(" vs. "));
+  }
+  return [...anomalies];
 }

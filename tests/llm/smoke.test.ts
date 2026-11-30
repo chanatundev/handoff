@@ -4,7 +4,7 @@ import { LlmError, SpendCapExceededError, createLlmClient } from "../../src/llm/
 import { Profile, type BrowserSnapshot } from "../../src/types.js";
 
 const profile: Profile = Profile.parse(
-  JSON.parse(readFileSync(new URL("../../fixtures/profile.json", import.meta.url), "utf8")),
+  JSON.parse(readFileSync(new URL("../../tests/fixtures/legacy-profile.json", import.meta.url), "utf8")),
 );
 
 describe("smoke mode", () => {
@@ -88,7 +88,7 @@ describe("smoke mode", () => {
     const step2 = await client.mapFields(step2Snapshot, profile);
     expect(step2.json).toContainEqual({
       selector: '[name="abstract"]',
-      value: profile.answer_library.ai_safety_project_summary,
+      value: profile.answer_library.find(entry => entry.id === "ai_safety_project_summary")!.answer,
     });
     expect(step2.json).toContainEqual({
       selector: '[name="attachment"]',

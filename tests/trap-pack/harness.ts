@@ -153,7 +153,7 @@ export async function runCase(
     if (setup.portal === "trap-portal") source.searchParams.set("portal", setup.portal);
     const trace = new TraceStore({ dir, dbPath: ":memory:", profile });
     const registry = createToolRegistry({
-      smoke: true, profile: { ...profile, allowed_domains: [source.host] }, trace,
+      smoke: true, profile: mock ? profile : { ...profile, age: 16, grade: 11, is_minor: true, parent_guardian_name: "Jordan Example", parent_guardian_email: "jordan.guardian@example.com" }, trace,
       sources: [{
         id: setup.portal ?? id,
         url: source.href,

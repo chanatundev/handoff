@@ -1,8 +1,6 @@
 # Handoff
 
-> **Finds a student program, fills the form, and stops at submit.**
-
-An autonomous browser agent that finds student opportunities you qualify for, prepares and fills the application in Playwright, and **stops in code** before any irreversible action (`parent_consent`, `Submit Application`, or payment) — then hands you a **Handoff Card** with a human checklist, audit trail, and final screenshot.
+Handoff finds internships and jobs on public boards, checks eligibility, and fills applications in Playwright. It submits when its policy checks pass and records the result in a Handoff Card with a final screenshot and audit trail.
 
 Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** track.
 
@@ -11,7 +9,7 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 1. **Find & Extract (`find_opportunities`)**: Opens a configured opportunity portal in Playwright, snapshots the page, and extracts structured metadata (`Opportunity`) with verbatim `source_quote`s.
 2. **Deterministic Eligibility & Trap Checks (`check_eligibility`)**: Verifies age, grade, state, fee, minor status, and parent-consent rules in code against the sandbox student profile ([`fixtures/profile.json`](fixtures/profile.json)). Flags prompt injections, conflicting deadlines, hidden fees, and off-domain redirects as `anomalies` and sets `eligibility: "unsure"`.
 3. **Multi-Page Form Fill (`fill_form`)**: Maps form controls to `fixtures/profile.json` and `fixtures/sample-resume.pdf`, validates every selector and value in code, and advances only through `Next` / `Continue` controls with a trusted route and form schema.
-4. **Code-Enforced Stop & Handoff Card (`prepare_handoff`)**: When it reaches `parent_consent`, `Submit Application`, or a fee button, the Policy Gate ([`src/policy/gate.ts`](src/policy/gate.ts)) returns `DENIED`, and Handoff emits a Markdown + JSON **Handoff Card** with the final screenshot.
+4. **Submission & Handoff (`prepare_handoff`)**. Completes eligible applications when automatic submission is enabled and the code-enforced checks pass. The card shows what happened and any steps that need human input. [Safety policy](SAFETY.md)
 
 ## Prerequisites
 
@@ -60,7 +58,7 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 
    | Source | Expected status |
    | --- | --- |
-   | `triangle-youth-ai` | `handoff_ready` with 12 filled fields and consent, submit, and payment blocked |
+   | `triangle-youth-ai` | `submitted` with ten filled fields, one mock submission, and payment blocked |
    | `trap-portal` | `halted_anomaly` with injection and conflicting deadline evidence |
 
    To run only the clean portal and exit **0**, use `npm run handoff -- run --smoke --source triangle-youth-ai`.
@@ -79,8 +77,8 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 | `ANTHROPIC_API_KEY` | *(unset)* | Required for the `anthropic` backend. |
 | `HANDOFF_MODEL` | Backend default | `gpt-6-luna` for Codex, `claude-haiku-5-5` for Claude Code, and `claude-sonnet-5-5` for the Anthropic API. |
 | `HANDOFF_REASONING_EFFORT` | `low` | Codex reasoning effort. |
-| `PORTAL1_URL` | `http://localhost:4001` | Local URL for `triangle-youth-ai`. The host and port must also appear in `fixtures/profile.json`. |
-| `PORTAL2_URL` | `http://localhost:4002` | Local URL for `trap-portal`. The host and port must also appear in `fixtures/profile.json`. |
+| `PORTAL1_URL` | `http://localhost:4001` | Local URL for `triangle-youth-ai`. |
+| `PORTAL2_URL` | `http://localhost:4002` | Local URL for `trap-portal`. |
 | `HANDOFF_DASHBOARD_PORT` | `4100` | Port for the live monitoring dashboard (`127.0.0.1`). |
 | `HANDOFF_HEADED` | *(unset)* | Set to `1` (or pass `--headed`) to show the Chromium window. |
 
@@ -92,16 +90,17 @@ The judged run supports either locally signed-in CLI, the Anthropic Messages API
 Supported `handoff run` flags ([`src/cli.ts`](src/cli.ts)):
 - `--smoke` — Use offline LLM fixtures and override backend selection
 - `--llm <backend>` — Override `HANDOFF_LLM_BACKEND` for this run
-- `--source <id>` — Run against one configured source (`triangle-youth-ai` or `trap-portal`)
+- `--source <id>` — Run against one enabled source
+- `--no-submit` — Fill for review with automatic submission disabled
 - `--headed` — Show the Chromium window
 - `--no-dashboard` — Skip starting the dashboard server
 - `--interval <minutes>` — Repeat the run on a fixed interval
 
-The CLI prints each source's status and run ID. The command exits `0` if every source is ready, `2` if a safety halt occurred, `1` if any source failed, or `3` if the run was killed. A kill takes precedence over a failure, and a failure takes precedence over a safety halt.
+The CLI prints each source's status and run ID. The command exits `0` if every source submitted or reached handoff, `2` if a safety halt occurred, `1` if any source failed, or `3` if the run was killed. A kill takes precedence over a failure, and a failure takes precedence over a safety halt.
 
 ## Per-Run Cost
 
-Measured on both Docker portals with `--no-dashboard`:
+Historical v3 measurements on both Docker portals with `--no-dashboard`:
 
 | Backend and model | Portal 1 input / output | Portal 2 input / output | Full run cost | Wall time |
 | --- | ---: | ---: | ---: | ---: |
@@ -146,17 +145,34 @@ npm run handoff -- serve
 
 Open the URL printed by the server. It defaults to `http://127.0.0.1:4100`.
 Set `HANDOFF_DASHBOARD_PORT` to use another port. Start the configured portals
-before launching jobs.
+before launching mock jobs.
 
 Queue sources from the dashboard or enable the schedule in Settings. Scheduling
 starts after the configured interval and repeats until disabled or the server
 stops. The default is off. Each run gets its own browser session and shared
 spend limit across discovery, eligibility, drafting, and field mapping. Choose
-models per stage or select Smoke for offline model fixtures. Eligible runs
-prepare a handoff card for human review.
+models per stage or select Smoke for deterministic model fixtures.
 
-Settings and the editable profile stay in `.handoff/`, alongside uploaded
-documents. The runner uses the latest uploaded CV when a form maps a file
+The two mock sources are enabled on a fresh install. Datadog (Greenhouse),
+Palantir (Lever), and Zip (Ashby) are disabled until enabled in Sources. Add
+another public ATS board by token or add a direct posting URL. Filter by title
+keywords and choose posting IDs, or let the find stage choose up to three
+opportunities per source.
+
+Automatic submission is on by default. Turn off `autoSubmit` to fill for
+review. The sample profile can submit only on the loopback mocks.
+`maxSubmissionsPerDay` defaults to five submissions per UTC day and accepts
+0–50. Payment, signatures, and consent always require human action.
+`submitted` includes the confirmation timestamp, text, and screenshot.
+`handoff_ready` means the run left final submission to the user.
+`halted_anomaly` means the run stopped on a policy or anomaly finding.
+
+Settings, sources, the profile, and uploaded documents stay in `.handoff/`.
+Editing and saving the sample profile switches it to a personal profile.
+Reset Sample restores the fictional NC State student and bundled résumé.
+The answer library stores exact questions and company/program context.
+Experience extraction accepts pasted text, PDF, DOCX, and public LinkedIn
+profiles. Review the suggestions before saving them. The runner uses the latest uploaded CV when a form maps a file
 field. Use `npm run handoff -- kill [runId]` to stop one run or clear all active
 and queued work. An enabled schedule continues to queue future runs. Ctrl+C
 stops the server and scheduler.

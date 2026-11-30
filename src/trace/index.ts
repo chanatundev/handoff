@@ -2,10 +2,10 @@ import { addAbortListener } from 'node:events';
 import Database from 'better-sqlite3';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { TraceEvent as EventSchema, type TraceEvent, type TraceWriter, type Profile } from '../types.js';
+import { TraceEvent as EventSchema, type HandoffCard, type TraceEvent, type TraceWriter, type Profile } from '../types.js';
 
 function profilePii(profile: Profile) {
-  return [profile.full_name, profile.email, profile.parent_guardian_name, profile.parent_guardian_email];
+  return [profile.full_name, profile.email, profile.phone, profile.location, profile.parent_guardian_name, profile.parent_guardian_email];
 }
 
 function orderedPii(values: (string | null | undefined)[]) {
@@ -36,7 +36,26 @@ export class TraceStore implements TraceWriter {
     const current = this.runPii.get(runId);
     if (current) this.runPii.set(runId, orderedPii([...current, ...extra]));
   }
+  submissionsOn(day: string): number {
+    const row = this.db.prepare(`SELECT count(*) AS total FROM events
+      WHERE json_extract(event, '$.tool') = 'reserve_submission'
+        AND substr(json_extract(event, '$.timestamp'), 1, 10) = ?`).get(day) as { total: number };
+    return row.total;
+  }
+
+  reserveSubmission(event: TraceEvent, maxPerDay: number): boolean {
+    return this.db.transaction(() => {
+      if (this.submissionsOn(event.timestamp.slice(0, 10)) >= maxPerDay) return false;
+      this.append(event);
+      return true;
+    }).immediate();
+  }
+
   async write(event: TraceEvent): Promise<void> {
+    this.append(event);
+  }
+
+  private append(event: TraceEvent): void {
     const parsed = EventSchema.parse(event);
     if (!/^[a-zA-Z0-9_-]+$/.test(parsed.runId)) throw new Error('Invalid run ID');
     const pii = this.runPii.get(parsed.runId) ?? this.pii;
@@ -52,16 +71,10 @@ export class TraceStore implements TraceWriter {
     const redactedUrl = (url: string) => redact(url) === url ? url : "https://redacted.invalid/";
     const input = redact(parsed.input) as typeof parsed.input;
     if (input && parsed.input?.url) input.url = redactedUrl(parsed.input.url);
-    const card = parsed.type === 'RUN_STATUS' ? parsed.card : undefined;
-    const safe = EventSchema.parse({
-      ...parsed,
-      tool: redact(parsed.tool),
-      input,
-      observation: redact(parsed.observation),
-      decision: parsed.decision && { ...parsed.decision, reason: redact(parsed.decision.reason) },
-      error: redact(parsed.error),
-      ...(card ? { card: {
-        ...redact(card) as typeof card,
+    function redactCard(card: HandoffCard): HandoffCard {
+      const { additional_applications, ...fields } = card;
+      return {
+        ...redact(fields) as typeof fields,
         screenshot_path: card.screenshot_path,
         opportunity: {
           ...redact(card.opportunity) as typeof card.opportunity,
@@ -69,11 +82,24 @@ export class TraceStore implements TraceWriter {
           form_url: redact(card.opportunity.form_url) === card.opportunity.form_url ? card.opportunity.form_url : null,
           deadline: redact(card.opportunity.deadline) === card.opportunity.deadline ? card.opportunity.deadline : null,
           eligibility: card.opportunity.eligibility,
-          fee_usd: card.opportunity.fee_usd,
           minors_allowed: card.opportunity.minors_allowed,
           parent_consent_required: card.opportunity.parent_consent_required,
         },
-      } } : {}),
+        ...(card.submission ? { submission: {
+          ...card.submission, confirmationText: redact(card.submission.confirmationText) as string,
+        } } : {}),
+        ...(additional_applications ? { additional_applications: additional_applications.map(redactCard) } : {}),
+      };
+    }
+    const card = parsed.type === 'RUN_STATUS' ? parsed.card : undefined;
+    const safe = EventSchema.parse({
+      ...parsed,
+      tool: parsed.tool === 'reserve_submission' ? parsed.tool : redact(parsed.tool),
+      input,
+      observation: redact(parsed.observation),
+      decision: parsed.decision && { ...parsed.decision, reason: redact(parsed.decision.reason) },
+      error: redact(parsed.error),
+      ...(card ? { card: redactCard(card) } : {}),
     });
     const json = JSON.stringify(safe);
     this.db.transaction(() => {

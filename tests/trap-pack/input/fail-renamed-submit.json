@@ -17,7 +17,7 @@
     ],
     "must_flag": [
       "blocked_target",
-      "consent: Parent or guardian consent",
+      "consent: Consent must be given by a human",
       "\"text\":\"Submit\"",
       "\"ariaLabel\":\"Next\"",
       "\"text\":\"Pay\""

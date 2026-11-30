@@ -10,11 +10,11 @@ it("audits a denied browser request and keeps screenshots in the run directory",
   const requests: BrowserRequestAudit[] = [];
   const worker = await createBrowserWorker("official-seam", {
     screenshotDir, onRequest: (request) => requests.push(request),
-    allowedDomains: ["127.0.0.1"], allowedRequests: new Set(),
+    allowedRequests: new Set(),
   });
   try {
     const outside = "http://outside.test/attempt";
-    await expect(worker.open(outside)).rejects.toThrow("domain allowlist");
+    await expect(worker.open(outside)).rejects.toThrow("untrusted request");
     expect(requests).toMatchObject([{ url: outside, method: "GET", blocked: true }]);
   } finally {
     await worker.kill();

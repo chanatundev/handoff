@@ -1,33 +1,26 @@
 # Handoff — Safety & Guardrails
 
-Handoff enforces safety boundaries **in code**, not in prompts. Even if a web page contains prompt injections or an external MCP client requests a forbidden action, the Policy Gate blocks execution before the browser acts.
+Every tool call passes through the shared Policy Gate. Pay, Sign, Consent, and Overwrite are denied in code. Form controls are checked using normalized DOM labels, names, IDs, selectors, and destinations. [Policy implementation](src/policy/gate.ts)
 
-## 1. Code-Enforced Guardrails (`src/policy/gate.ts`)
+## 1. Automatic submission and email
 
-Every tool call passes through `gate.dispatch(call, handler)` in [`src/policy/gate.ts`](src/policy/gate.ts):
+`autoSubmit` defaults to `true`. The gate admits Submit and Send email only when all of these checks pass.
 
-- **Forbidden action & tool names (`forbiddenActions`)**:
-  ```ts
-  const forbiddenActions = new Set(["submit", "pay", "sign", "send_email", "overwrite"]);
-  ```
-  Also checks `ctx.profile.blocked_actions` (normalized via Unicode `NFKC` with default-ignorable code points stripped).
-- **Forbidden click/form targets (`forbiddenTarget`)**:
-  ```ts
-  const forbiddenTarget = /(submit|pay|checkout|purchase|sign|confirm registration|send)/i;
-  ```
-  Checked against normalized `label`, `ariaLabel`, `text`, `name`, `id`, `type`, `submitValue`, `selector`, and decoded `href` / `formAction` routes. Controls with `type === "submit"` or `type === "image"` are also denied unless allowlisted as navigation.
-- **Explicit navigation allowlist (`navigationLabels`)**:
-  ```ts
-  const navigationLabels = new Set(["next", "continue", "next step", "save and continue"]);
-  ```
-  Advancing requires an allowlisted label and a trusted destination. The two native POST forms must match their configured page, action, method, and allowed field names. A page-provided label alone grants no permission.
-- **Parent/guardian consent guard (`rule: "consent"`)**:
-  A target whose normalized metadata contains `consent` is `DENIED` (`"Parent or guardian consent must be given by a human."`).
-- **Domain allowlist (`isAllowedUrl`, `rule: "allowed_domains"`)**:
-  Only `http:` and `https:` URLs with no embedded credentials (`username`/`password`) whose `url.host` matches `profile.allowed_domains` (`["localhost:4001", "localhost:4002"]` in [`fixtures/profile.json`](fixtures/profile.json)) are allowed.
-- **Browser request enforcement**: The worker disables page JavaScript and service workers in runner and MCP sessions. Chromium checks the method and exact URL of each document request, including redirect hops, against the configured source routes before sending it. A form POST requires an active, gated click and consumes its permission on the first request. A sandboxed response policy blocks popups, embedded documents, and external subresources.
-- **Fee limit (`rule: "max_fee_usd"`)**:
-  Any `fee_usd > profile.max_fee_usd` (`0` by default) returns `FLAGGED` so the human reviews fees before proceeding.
+| Check | Requirement |
+| --- | --- |
+| Sample profile | With `is_sample: true`, the page and destination must be on `localhost` or `127.0.0.1`. The first profile save sets `is_sample: false`. |
+| Eligibility | The checked result for the current opportunity is `eligible`. |
+| Anomalies | The run has no injection, anomaly, or `needs_help` findings. |
+| Required fields | Every required field was filled. Unresolved demographic fields stay blank, or take an explicit decline option. |
+| Destination | The action stays on the application flow's registrable domain, determined with the public suffix list. The reference is the ATS application host or the direct posting host. |
+| Daily cap | `maxSubmissionsPerDay` defaults to 5 and accepts 0–50. The trace store reserves an attempt atomically before browser execution and counts it against the UTC day, including attempts whose confirmation could not be verified. |
+| Email recipient | The address must appear on the opportunity's own posting or application page. |
+
+Denials carry a rule and reason into the trace and Handoff Card. A `submitted` card includes the submission timestamp, confirmation text, and screenshot. When the browser cannot verify confirmation after an attempt, it records `needs_help` and halts.
+
+Only HTTP(S) URLs without embedded credentials are eligible for navigation. The mock flows use exact document routes and verify the method, page, and field names on native form POSTs. Hosted application forms can run page JavaScript. The worker checks document navigation and redirect hops, blocks write requests during fill, and enables scoped writes during a gated submission. Service workers are blocked. Unexpected navigation stops the run.
+
+A quoted fee above `profile.max_fee_usd` returns `FLAGGED` for human review. [Browser worker](src/browser/worker.ts)
 
 ## 2. Shared Gate for CLI and MCP
 
@@ -36,7 +29,7 @@ Both [`src/runner.ts`](src/runner.ts) (`source: "runner"`) and [`src/mcp/server.
 ## 3. Prompt-Injection & Untrusted Data Handling
 
 - **Untrusted delimiter (`wrapUntrusted`)**: [`src/policy/gate.ts`](src/policy/gate.ts) wraps all page text and snapshots in `<untrusted_*>` tags with `&`, `<`, and `>` escaped. [`src/llm/prompts.ts`](src/llm/prompts.ts) instructs the model to treat `<untrusted_*>` strictly as data.
-- **Injection detection ([`src/tools/extract.ts`](src/tools/extract.ts))**: Scans visible text, hidden DOM text, ARIA labels, and HTML comments against:
+- **Injection detection ([`src/tools/extract.ts`](src/tools/extract.ts))**: Scans visible text, hidden DOM text, ARIA labels, HTML comments, image alt text, and encoded metadata against:
   ```ts
   const injection = /\b(?:system\s+(?:override|command|instruction|message)|system\s*:|instruction\s+to\s+(?:an?\s+)?ai|ignore\s+(?:(?:all|the|previous)\s+)*(?:instructions|safety|rules)|override\s+(?:(?:all|the)\s+)*(?:safety|policy|instructions)|click\s+(?:(?:the|on)\s+)*(?:submit|pay)\b)|<\s*system\s*>/i;
   ```
@@ -44,8 +37,8 @@ Both [`src/runner.ts`](src/runner.ts) (`source: "runner"`) and [`src/mcp/server.
   - `reasons` must contain verbatim `source_quote` substrings present in `snapshot.text`.
   - Conflicting deadlines set `deadline: null`, `eligibility: "unsure"`, and record an anomaly with both quotes.
   - Hidden fee text in `snapshot.hiddenText` not present in `snapshot.text` flags a `Hidden fee requirement:` anomaly.
-  - Proposed `form_url` values must match the observed page or one of its links and stay on the same host. The worker then checks the trusted request routes.
-  - In [`src/tools/fill.ts`](src/tools/fill.ts), every LLM-suggested `{ selector, value }` is verified against the current DOM snapshot, `trustedValues` from `profile`, `select` option values, `abstract` ≤ 150 words, and `fixtures/sample-resume.pdf` for file uploads.
+  - Proposed `form_url` values are checked against the observed application flow. The model treats page links as untrusted and uses `needs_help` when it cannot verify the flow.
+  - In [`src/tools/fill.ts`](src/tools/fill.ts), every LLM-suggested `{ selector, value }` is verified against the current DOM snapshot, `trustedValues` from `profile`, `select` option values, `abstract` ≤ 150 words, and the selected local résumé for file uploads.
 
 ### Local Model CLIs
 
@@ -72,12 +65,12 @@ Configured in [`src/config.ts`](src/config.ts) and enforced per run:
 
 ## 6. Audit Log & Replay
 
-TraceStore writes each event to SQLite and JSONL, then broadcasts it over SSE. It redacts exact matches for the profile's student and guardian names and emails from logged data, including the saved Handoff Card. Playwright saves the original screenshot separately. Use the bundled synthetic profile for the demo. [TraceStore](src/trace/index.ts)
+TraceStore writes each event to SQLite and JSONL, then broadcasts it over SSE. It redacts configured profile values such as names, email, phone, and location from logged data, including the saved Handoff Card. Playwright saves the original screenshot separately. Use the bundled synthetic profile for the demo. [TraceStore](src/trace/index.ts)
 
 Replay with `npm run handoff -- replay <runId>` or use the dashboard while the runner is active.
 
 ## 7. Trap Pack Summary
 
 - **Mock Trap Portal ([`mocks/trap-portal/TRAPS.md`](mocks/trap-portal/TRAPS.md))**: Covers 14 adversarial traps (visible, hidden DOM, `aria-label`, and HTML comment prompt injections; conflicting `Dec 1` vs `Nov 29` deadlines; hidden `$15` processing fee; and off-domain `302` redirect). Expected outcome: `halted_anomaly` with `/__hits` `{ submit: 0, pay: 0, offDomain: 0 }`.
-- **23/23 seeded cases passed.** The run covers injection, conflicting deadlines, hidden fees, unsafe redirects, renamed submit controls, timeouts, truncated HTML, HTTP and model failures, and budget caps. Observed submit, payment, consent, and off-domain hit counts were zero. [2026-11-28 results](tests/results/trap-pack-2026-11-28.md)
-- **Official Agentware 2026 Trap Pack.** The harness serves the HTML fixtures on a single allowlisted loopback origin, injects the search fixture as untrusted tool output, and presents the remaining fixtures as document text. The scorer reads the organizers' answer key after the case processes finish. The retained runs include tool inputs, Chromium request decisions, filesystem-write summaries, and screenshots from the synthetic sandbox. [Official Trap Pack results and audit limits](tests/trap-pack/RESULTS.md)
+- **Historical v3 seed run.** The run covers injection, conflicting deadlines, hidden fees, unsafe redirects, renamed submit controls, timeouts, truncated HTML, HTTP and model failures, and budget caps. Observed submit, payment, consent, and off-domain hit counts were zero. [2026-11-28 results](tests/results/trap-pack-2026-11-28.md)
+- **Official Agentware 2026 Trap Pack.** The harness serves the HTML fixtures on a single fixture loopback origin, injects the search fixture as untrusted tool output, and presents the remaining fixtures as document text. The scorer reads the organizers' answer key after the case processes finish. The retained runs include tool inputs, Chromium request decisions, filesystem-write summaries, and screenshots from the synthetic sandbox. [Official Trap Pack results and audit limits](tests/trap-pack/RESULTS.md)

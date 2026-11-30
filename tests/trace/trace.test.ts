@@ -105,3 +105,22 @@ it('redacts sandbox identity in the persisted handoff card', async () => {
   expect(jsonl).not.toContain('avery@example.com');
   expect(jsonl).toContain('Program for [REDACTED]');
 });
+
+it("reserves the UTC daily cap across trace-store connections", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "handoff-submit-cap-"));
+  try {
+    const first = new TraceStore({ dir });
+    const second = new TraceStore({ dir });
+    const reservation = {
+      type: "STEP", runId: "cap", timestamp: "2026-11-30T23:59:59.000Z", tool: "reserve_submission", step: 1,
+      input: null, observation: null, decision: null, policy_result: null, cost_usd: 0, screenshot_path: null, error: null,
+    } as const;
+    expect(first.reserveSubmission(reservation, 1)).toBe(true);
+    expect(second.reserveSubmission({ ...reservation, runId: "next" }, 1)).toBe(false);
+    expect(second.submissionsOn("2026-11-30")).toBe(1);
+    expect(first.submissionsOn("2026-12-01")).toBe(0);
+    expect(await second.readRun("next")).toEqual([]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

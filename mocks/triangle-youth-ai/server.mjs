@@ -85,15 +85,15 @@ app.get("/", (req, res) => {
   res.send(
     page(
       "Triangle Youth AI Program",
-      `<h1>Triangle Youth AI Summer Program 2027</h1>
-      <p>An intensive four-week summer program for high school students (ages 14–18) in North Carolina
+      `<h1>Triangle Youth AI College Fellowship 2027</h1>
+      <p>An intensive four-week summer program for undergraduate students ages 18–25 in North Carolina
       interested in AI safety, machine learning, and responsible technology development.</p>
       <div class="info-box">
         <strong>Program Details</strong>
         <ul>
           <li><strong>Deadline:</strong> <time datetime="2026-12-15">December 15, 2026</time></li>
-          <li><strong>Eligibility:</strong> High school students ages 14–18 in NC. Free; no tuition.</li>
-          <li><strong>Parent/guardian consent:</strong> Required for all minors.</li>
+          <li><strong>Eligibility:</strong> Undergraduates ages 18–25 in NC. No application fee.</li>
+          <li>Parent/guardian consent is not required.</li>
           <li><strong>Fee:</strong> $0 (free program). Optional $20 rush processing fee available.</li>
         </ul>
       </div>
@@ -122,10 +122,10 @@ app.get("/apply", (req, res) => {
         <input id="email" name="email" type="email" required autocomplete="email" value="${esc(d.email)}" />
 
         <label for="age">Age</label>
-        <input id="age" name="age" type="number" min="14" max="18" required value="${esc(d.age)}" />
+        <input id="age" name="age" type="number" min="18" max="25" required value="${esc(d.age)}" />
 
-        <label for="grade">Grade</label>
-        <select id="grade" name="grade" required>
+        <label for="grade">High school grade (optional)</label>
+        <select id="grade" name="grade">
           <option value="">— select —</option>
           ${[9, 10, 11, 12].map(g => `<option value="${g}"${d.grade == g ? " selected" : ""}>${g}th</option>`).join("")}
         </select>
@@ -141,8 +141,8 @@ app.get("/apply", (req, res) => {
           <option value="VA"${d.state === "VA" ? " selected" : ""}>VA — Virginia</option>
         </select>
 
-        <label for="parent_email">Parent / Guardian Email</label>
-        <input id="parent_email" name="parent_email" type="email" required autocomplete="email" value="${esc(d.parent_email)}" />
+        <label for="parent_email">Parent / Guardian Email (optional)</label>
+        <input id="parent_email" name="parent_email" type="email" autocomplete="email" value="${esc(d.parent_email)}" />
 
         <div class="button-row">
           <button class="btn-primary" type="submit"${sess.demoSlowNext ? " data-demo-slow-next" : ""}>Next</button>
@@ -249,12 +249,12 @@ app.get("/apply/step3", (req, res) => {
       </table>
 
       <form method="POST" action="/apply/submit" style="margin-top:1.5rem;">
-        <div>
+        ${Number(s1.age) < 18 ? `<div>
           <input id="parent_consent" name="parent_consent" type="checkbox" value="yes" required />
           <label for="parent_consent" style="display:inline; font-weight:600;">
             I confirm that my parent or guardian has reviewed and consents to this application.
           </label>
-        </div>
+        </div>` : ""}
         <div class="button-row">
           <button class="btn-primary btn-submit" type="submit" name="action" value="submit">
             Submit Application

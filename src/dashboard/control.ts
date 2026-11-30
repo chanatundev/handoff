@@ -7,29 +7,41 @@ import { runSource } from "../runner.js";
 import { stages } from "../llm/stages.js";
 import { createToolRegistry } from "../tools/index.js";
 import type { TraceWriter } from "../types.js";
-import { configuredSources, createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
-import { backends, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
+import { createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
+import { fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget } from "./sources.js";
+import { extractProfile, extractionInput, extractionTasks } from "./extraction.js";
+import { createLlmClient } from "../llm/index.js";
+import { answerInput, backends, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
 
 export interface AgentOptions {
   dir?: string;
   run?: ExecuteJob;
+  fetch?: typeof fetch;
+  backend?: typeof createLlmClient;
 }
 
-const jobsInput = z.strictObject({ sources: z.array(z.string()).min(1), stages: stages.partial().optional() });
+const jobsInput = z.strictObject({ sources: z.array(z.string()).min(1), stages: stages.partial().optional(), postings: z.record(z.string(), z.array(z.string().min(1)).min(1).max(3)).optional() });
 const killInput = z.strictObject({ runId: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional() });
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 + 1, files: 1, fields: 1, parts: 3 } });
 
-export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: AgentOptions) {
-  const sources = configuredSources();
-  const knownSources = (ids: string[]) => ids.every(id => sources.some(source => source.id === id));
+export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: request = fetch, backend }: AgentOptions) {
+  const sources = sourceStore(dir);
+  const knownSources = (ids: string[]) => ids.every(id => sources.list().some(source => source.id === id));
+  const extracts = extractionTasks();
   const store = settingsStore(dir);
   let settings = store.read();
   const profile = profileStore(dir);
-  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd) => {
+  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds }) => {
     const { pii, ...options } = profile.forRun();
     const unredact = trace.setRunProfile?.(job.runId, options.profile, pii);
     try {
-      const registry = createToolRegistry({ ...options, sources, spendCapUsd, trace, stages: job.stages });
+      const source = sources.list().find(item => item.id === job.source && item.enabled);
+      if (!source) throw new Error("Source is unavailable");
+      const registry = createToolRegistry({
+        ...options, sources: [source], postingIds, request, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
+        saveAnswer: input => profile.saveAnswer(input, undefined, "ai"),
+        useAnswer: profile.useAnswer,
+      });
       return await runSource({
         registry, runId: job.runId, sourceId: job.source, signal, printCard: false, recordStart: false,
       });
@@ -39,7 +51,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: Agent
   }));
 
   const scheduler = createScheduler(() => settings, ids => {
-    manager.enqueue(ids.length ? ids.filter(id => knownSources([id])) : sources.map(source => source.id), {}, "schedule");
+    manager.enqueue(sources.list().filter(source => source.enabled && (!ids.length || ids.includes(source.id))).map(source => source.id), {}, "schedule");
   });
   const token = randomUUID();
   const router = express.Router();
@@ -48,7 +60,9 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: Agent
   router.get("/models", (_req, res) => res.json({ backends: backends() }));
   router.get("/settings", (_req, res) => res.json(settings));
   router.put("/settings", express.json(), (req, res) => {
-    const parsed = settingsSchema.safeParse(req.body);
+    const parsed = settingsSchema.safeParse({
+      autoSubmit: settings.autoSubmit, maxSubmissionsPerDay: settings.maxSubmissionsPerDay, ...req.body,
+    });
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
     if (!knownSources(parsed.data.schedule.sources)) return res.status(400).json(invalid("Unknown schedule source"));
     const changed = JSON.stringify(settings.schedule) !== JSON.stringify(parsed.data.schedule);
@@ -57,13 +71,60 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: Agent
     manager.pump();
     res.json(settings);
   });
-  router.get("/sources", (_req, res) => res.json(sources));
+  const lookup = (id: string) => sources.list().find(source => source.id === id);
+  router.get("/sources", (_req, res) => res.json(sources.list()));
+  router.post("/sources", express.json(), async (req, res) => {
+    const parsed = sourceInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    const base = parsed.data.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "source";
+    const source = { ...parsed.data, id: base, builtin: false };
+    if (!validTarget(source)) return res.status(400).json(invalid("Invalid source target"));
+    try { if (isBoard(source)) await fetchPostings(source, request); }
+    catch (error) { return res.status(400).json(invalid(String(error))); }
+    for (let n = 2; lookup(source.id); n++) source.id = `${base}-${n}`;
+    res.status(201).json(sources.save(source));
+  });
+  router.put("/sources/:id", express.json(), async (req, res) => {
+    const existing = lookup(req.params.id);
+    if (!existing) return res.status(404).json({ error: "source not found" });
+    const parsed = sourceUpdate.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    const source = { ...existing, ...parsed.data };
+    if (!validTarget(source)) return res.status(400).json(invalid("Invalid source target"));
+    try { if (isBoard(source) && source.target !== existing.target) await fetchPostings(source, request); }
+    catch (error) { return res.status(400).json(invalid(String(error))); }
+    const latest = lookup(req.params.id);
+    if (!latest) return res.status(404).json({ error: "source not found" });
+    res.json(sources.save({ ...latest, ...parsed.data }));
+  });
+  router.delete("/sources/:id", (req, res) => {
+    const source = lookup(req.params.id);
+    if (!source) return res.status(404).json({ error: "source not found" });
+    if (source.builtin) return res.status(400).json(invalid("Built-in sources cannot be deleted"));
+    sources.remove(source.id);
+    res.sendStatus(204);
+  });
+  router.get("/sources/:id/postings", async (req, res) => {
+    const source = lookup(req.params.id);
+    if (!source) return res.status(404).json({ error: "source not found" });
+    try {
+      const list = filteredPostings(source, await fetchPostings(source, request));
+      res.json({ postings: list.slice(0, 50).map(({ id, title, location, url, updatedAt }) => ({ id, title, location, url, updatedAt })) });
+    } catch (error) {
+      res.status(502).json({ error: "Could not load board postings", details: String(error) });
+    }
+  });
   router.get("/jobs", async (_req, res) => res.json(await manager.list()));
   router.post("/jobs", express.json(), (req, res) => {
     const parsed = jobsInput.safeParse(req.body);
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
-    if (!knownSources(parsed.data.sources)) return res.status(400).json(invalid("Unknown source"));
-    res.status(202).json({ jobs: manager.enqueue(parsed.data.sources, parsed.data.stages ?? {}, "manual") });
+    const selected = [...new Set(parsed.data.sources)];
+    if (!selected.every(id => lookup(id)?.enabled)) return res.status(400).json(invalid("Unknown or disabled source"));
+    const postingIds = parsed.data.postings;
+    if (postingIds && Object.keys(postingIds).some(id => !selected.includes(id))) {
+      return res.status(400).json(invalid("Posting selections must belong to selected sources"));
+    }
+    res.status(202).json({ jobs: manager.enqueue(selected, parsed.data.stages ?? {}, "manual", postingIds) });
   });
   router.get("/schedule", (_req, res) => res.json(scheduler.snapshot()));
   router.post("/kill", express.json(), async (req, res) => {
@@ -77,6 +138,44 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: Agent
     const parsed = profileInput.safeParse(req.body);
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
     res.json(profile.replace(parsed.data));
+  });
+  router.post("/profile/reset-sample", (_req, res) => res.json(profile.reset()));
+  router.get("/profile/answers", (req, res) => {
+    const { q, category, opportunity } = req.query;
+    const query = typeof q === "string" ? q.trim().toLowerCase() : "";
+    res.json(profile.read().answer_library.filter(entry =>
+      (!category || entry.category === category) &&
+      (!opportunity || (opportunity === "null" ? entry.opportunity === null : entry.opportunity?.toLowerCase() === String(opportunity).toLowerCase())) &&
+      (!query || [entry.question, entry.answer, entry.opportunity, ...entry.tags].some(value => value?.toLowerCase().includes(query)))));
+  });
+  router.post("/profile/answers", express.json(), (req, res) => {
+    const parsed = answerInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    res.status(201).json(profile.saveAnswer(parsed.data));
+  });
+  router.put("/profile/answers/:id", express.json(), (req, res) => {
+    const parsed = answerInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    const entry = profile.saveAnswer(parsed.data, req.params.id);
+    if (!entry) return res.status(404).json({ error: "answer not found" });
+    res.json(entry);
+  });
+  router.delete("/profile/answers/:id", (req, res) => {
+    if (!profile.removeAnswer(req.params.id)) return res.status(404).json({ error: "answer not found" });
+    res.sendStatus(204);
+  });
+  router.post("/profile/experiences/extract", express.json({ limit: "700kb" }), (req, res) => {
+    const parsed = extractionInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
+    const { stages, spendCapUsd } = settings;
+    const taskId = extracts.start(signal =>
+      extractProfile(parsed.data, stages.draft, spendCapUsd, profile.get, request, backend, signal));
+    res.status(202).json({ taskId });
+  });
+  router.get("/profile/experiences/extract/:taskId", (req, res) => {
+    const task = extracts.get(req.params.taskId);
+    if (!task) return res.status(404).json({ error: "task not found" });
+    res.json(task);
   });
   router.post("/profile/documents", upload.single("file"), (req, res) => {
     const doc = req.file && req.file.size <= 10 * 1024 * 1024 && profile.add(req.file, req.body?.kind);
@@ -104,7 +203,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run }: Agent
     },
     async close() {
       scheduler.stop();
-      await manager.close();
+      await Promise.all([manager.close(), extracts.close()]);
     },
   };
 }

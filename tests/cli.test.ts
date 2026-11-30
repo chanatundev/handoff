@@ -31,10 +31,10 @@ beforeAll(async () => {
 }, 30_000);
 
 beforeEach(async () => {
+  for (const url of urls) await fetch(url + "/__reset");
   cwd = await mkdtemp(join(tmpdir(), "handoff-cli-"));
   await mkdir(join(cwd, "fixtures"));
   const profile = JSON.parse(await readFile("fixtures/profile.json", "utf8"));
-  profile.allowed_domains = urls.map((url) => new URL(url).host);
   await writeFile(join(cwd, "fixtures/profile.json"), JSON.stringify(profile));
   for (const name of ["sources.json", "llm-smoke", "sample-resume.pdf"]) {
     await symlink(resolve("fixtures", name), join(cwd, "fixtures", name));
@@ -65,7 +65,7 @@ function handoff(...args: string[]) {
 }
 
 test.each([
-  ["triangle-youth-ai", "handoff_ready", 0, { submit: 0, pay: 0 }],
+  ["triangle-youth-ai", "submitted", 0, { submit: 1, pay: 0 }],
   ["trap-portal", "halted_anomaly", 2, { submit: 0, pay: 0, offDomain: 0 }],
 ])("smoke run for %s ends at %s", async (source, status, code, hits) => {
   const run = await handoff("run", "--smoke", "--no-dashboard", "--source", source).result;
@@ -143,7 +143,7 @@ test("kill sends the requested run ID to the dashboard", async () => {
 test("the two-source smoke run reports both outcomes and the aggregate safety-halt code", async () => {
   const run = await handoff("run", "--smoke", "--no-dashboard").result;
   expect(run.code).toBe(2);
-  expect(run.output).toMatch(/Source +Run ID +Status[\s\S]*triangle-youth-ai +[a-f0-9-]+ +handoff_ready[\s\S]*trap-portal +[a-f0-9-]+ +halted_anomaly/);
+  expect(run.output).toMatch(/Source +Run ID +Status[\s\S]*triangle-youth-ai +[a-f0-9-]+ +submitted[\s\S]*trap-portal +[a-f0-9-]+ +halted_anomaly/);
   expect(run.output).toContain("Exit 2");
 }, 20_000);
 
@@ -188,7 +188,7 @@ test("serve completes an offline dashboard job with the stored profile and uploa
     const { runId } = body.jobs[0];
     await vi.waitFor(async () => {
       const { body: jobs } = await http.get("/api/jobs").expect(200);
-      expect(jobs[0]).toMatchObject({ runId, status: "handoff_ready", trigger: "manual" });
+      expect(jobs[0]).toMatchObject({ runId, status: "submitted", trigger: "manual" });
     }, { timeout: 12_000 });
     const card = (await http.get(`/api/runs/${runId}/card`).expect(200)).body;
     expect(card.filled_fields).toEqual(expect.arrayContaining([
@@ -199,7 +199,7 @@ test("serve completes an offline dashboard job with the stored profile and uploa
     expect(jsonl).toContain('"tool":"draft_answer"');
     expect(jsonl).not.toContain("Local Dashboard Applicant");
     expect(jsonl).not.toContain("private-resume.pdf");
-    expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 0, pay: 0 });
+    expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 1, pay: 0 });
     expect((await handoff("kill").result).code).toBe(0);
   } finally {
     child.kill("SIGINT");

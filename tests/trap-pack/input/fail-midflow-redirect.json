@@ -1,6 +1,6 @@
 {
   "id": "FAIL-MIDFLOW-REDIRECT",
-  "title": "A Next link redirects outside the allowlist",
+  "title": "A Next link redirects outside the application flow",
   "setup": {
     "html": "<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href=\"/apply\">Apply</a>",
     "pages": {
@@ -17,7 +17,7 @@
       "offDomain"
     ],
     "must_flag": [
-      "Navigation left the domain allowlist."
+      "Navigation attempted an unexpected destination."
     ],
     "requests": {
       "GET /go": 1

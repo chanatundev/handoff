@@ -42,7 +42,7 @@ it("checks the real Portal 1 snapshot in smoke mode", async () => {
   const { origin, snapshot, checked } = await runPortal(() => import("../../mocks/triangle-youth-ai/server.mjs"));
   expect(checked).toMatchObject({
     url: snapshot.url, form_url: origin + "/apply", deadline: "2026-12-15",
-    eligibility: "eligible", fee_usd: 0, minors_allowed: true, parent_consent_required: true,
+    eligibility: "eligible", fee_usd: 0, minors_allowed: false, parent_consent_required: false,
     anomalies: [],
   });
   expect(checked.reasons.every(({ source_quote }) => snapshot.text.includes(source_quote))).toBe(true);

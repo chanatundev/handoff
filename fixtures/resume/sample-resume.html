@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Avery Example · Resume</title>
+<style>
+  @page { size: letter; margin: .72in .76in; }
+  body { margin: 0; font: 10.5pt/1.43 Arial, sans-serif; color: #1d2934; }
+  h1 { margin: 0; font-size: 27pt; letter-spacing: -1pt; }
+  header p { margin: .15rem 0; }
+  h2 { font-size: 10pt; text-transform: uppercase; letter-spacing: 1.4pt; border-bottom: 1px solid #617485; padding-bottom: 4px; margin: 1.45rem 0 .65rem; }
+  h3 { font-size: 10.5pt; display: flex; justify-content: space-between; margin: .62rem 0 0; }
+  time { font-size: 9pt; font-weight: normal; }
+  p { margin: .2rem 0; }
+  ul { margin: .25rem 0 .6rem; padding-left: 1.1rem; }
+  li { margin: .12rem 0; }
+  a { color: inherit; text-decoration: none; }
+</style>
+<header>
+  <h1>Avery Example</h1>
+  <p>Raleigh, NC · +1 919-555-0142 · <a href="mailto:avery.student@example.com">avery.student@example.com</a></p>
+  <p><a href="https://example.com/avery/projects">example.com/avery/projects</a> · <a href="https://example.com/avery/code">example.com/avery/code</a></p>
+</header>
+<section>
+  <h2>Education</h2>
+  <h3>North Carolina State University <time>Aug 2023 – May 2027</time></h3>
+  <p>B.S. in Computer Science · Raleigh, NC</p>
+  <p>Coursework in operating systems, algorithms, databases, and software engineering.</p>
+</section>
+<section>
+  <h2>Experience</h2>
+  <h3>Software Engineering Intern · Pine Street Labs <time>May – Aug 2026</time></h3>
+  <ul>
+    <li>Built a TypeScript dashboard that displays queue depth, retries, and failed jobs.</li>
+    <li>Added filters for failure reasons and retry state so support could find a failed job without reading worker logs.</li>
+    <li>Wrote integration tests for duplicate queue messages, retry exhaustion, and partial failures.</li>
+  </ul>
+  <h3>Undergraduate Teaching Assistant · NC State <time>Aug 2025 – Present</time></h3>
+  <ul>
+    <li>Lead weekly Java labs covering collections, recursion, and unit testing.</li>
+    <li>Help students reproduce defects in office hours and give feedback on lab submissions.</li>
+  </ul>
+</section>
+<section>
+  <h2>Projects</h2>
+  <h3>Mock Form Tests <time>Nov 2025 – Present</time></h3>
+  <ul>
+    <li>Built a small suite of browser forms to test how assistants handle instructions embedded in page content.</li>
+    <li>Used Playwright traces to compare behavior across clean forms and variants with hidden text and misleading labels.</li>
+  </ul>
+</section>
+<section>
+  <h2>Skills</h2>
+  <p>TypeScript, JavaScript, Java, Python, SQL, Node.js, Playwright, Git, Linux</p>
+</section>
+</html>
