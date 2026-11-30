@@ -15,3 +15,4 @@ traces/*.sqlite*
 /.taste-skill/
 
 /.handoff/
+/video/
