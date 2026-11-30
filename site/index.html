@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Handoff by Kohsu</title>
-  <meta name="description" content="Handoff finds internships and jobs on public job boards, fills the application in a real browser, and submits it when code-enforced rules pass. It never pays, signs or consents. Open source, Apache-2.0.">
+  <meta name="description" content="Handoff finds internships and jobs on public job boards, fills every application in a real browser, then waits for you to approve each submit. It never pays, signs or consents. Open source, Apache-2.0.">
   <meta name="color-scheme" content="light">
-  <meta property="og:title" content="Handoff: applies on its own, never pays, signs or consents">
-  <meta property="og:description" content="An open-source browser agent for internship and job applications. It submits only when code-enforced rules pass. When one fails, it hands you a checklist.">
+  <meta property="og:title" content="Handoff: finds and fills every application, you approve the submit">
+  <meta property="og:description" content="An open-source browser agent for internship and job applications. It fills each application, then waits for your approval. Every submit must pass code-enforced rules.">
   <meta property="og:image" content="img/dash-card.webp">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="preload" href="fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -28,8 +28,8 @@
   </div>
 
   <div class="hero-col">
-    <h1 data-rise style="--i:1">Applies on its own. Never pays, signs or consents.</h1>
-    <p class="lede" data-rise style="--i:2">Handoff finds internships and jobs on public Greenhouse, Lever and Ashby boards, with web search as an option. It fills the application in a real browser and submits it when every rule in code passes.</p>
+    <h1 data-rise style="--i:1">Finds and fills. You approve each submit.</h1>
+    <p class="lede" data-rise style="--i:2">Handoff finds internships and jobs on 148 public Greenhouse, Lever and Ashby boards and through web search. It fills each application in a real browser, then waits for your approval. It never pays, signs or consents.</p>
     <div class="actions" data-rise style="--i:3">
       <a class="btn" href="https://github.com/chanatundev/handoff">View on GitHub</a>
       <a class="tlink" href="https://github.com/chanatundev/handoff#quickstart--15-minutes">Run the demo <span aria-hidden="true">→</span></a>
@@ -38,7 +38,7 @@
   </div>
 
   <div class="stage" data-rise style="--i:5">
-    <p class="stage-cap"><b>The held path: when a rule fails, it stops and hands you the card.</b> This real trace was recorded before autonomous submit, when Submit was always held. Pay and consent are still always denied.</p>
+    <p class="stage-cap"><b>It stops before Submit and hands you the card.</b> This real trace was recorded in an earlier version, before one-click approval, when you clicked Submit yourself. Pay and consent are still always denied.</p>
     <section class="replay" data-ui aria-label="Replay of a recorded Handoff run">
       <div class="r-bar">
         <div class="r-title">Triangle Youth AI Fellowship<small>Replay of the recorded demo run · 25 steps · synthetic student</small></div>
@@ -139,13 +139,13 @@
         <div class="opp-in" data-tone="you"><div class="opp-t">Triangle Youth AI Fellowship</div><div class="opp-rows"><div><span>Parent consent</span>held</div><div><span>Submit Application</span>held</div><div><span>Pay $20 Rush Fee</span>held</div><div><span>Your checklist</span>4 items</div></div><div class="opp-bar"><span data-s="done"></span><span data-s="done"></span><span data-s="done"></span><span data-s="you"></span></div></div>
         <div class="opp-foot">Demo run: held<span class="pill" data-tone="ok">Ready for you</span></div>
       </div></div>
-      <p class="clause" data-reveal style="--i:2">Then it submits, or hands over.</p>
+      <p class="clause" data-reveal style="--i:2">Then it waits for your yes.</p>
     </div>
   </section>
 
   <section class="proof rules" aria-labelledby="rules-h">
     <h2 id="rules-h" data-reveal>When does it submit?</h2>
-    <p class="rules-lede" data-reveal style="--i:1">Autonomous submit is on by default. Every Submit and Send email has to pass these rules. They are enforced in code, not in a prompt, and each denial names its rule. Run <code>npm run serve</code> and the local agent works on a schedule.</p>
+    <p class="rules-lede" data-reveal style="--i:1">When you approve it: one click per application, or “Submit all ready” for several. Run <code>npm run serve</code> and the local agent finds and fills on a schedule. Every submit, approved or not, has to pass these rules, and so does every Send email. They are enforced in code, not in a prompt, and each denial names its rule.</p>
     <table class="res" data-reveal style="--i:2">
       <thead><tr><th scope="col">Applies to</th><th scope="col">Check</th><th scope="col">What it means</th><th scope="col" class="r">Rule named</th></tr></thead>
       <tbody>
@@ -160,7 +160,7 @@
         <tr><td class="g">Never</td><td class="t">Pay, sign or consent</td><td class="s">Denied in code. No setting changes this</td><td class="r"><code>blocked_action · consent · blocked_target</code></td></tr>
       </tbody>
     </table>
-    <p class="rules-foot" data-reveal>Prefer to send applications yourself? Turn autonomous submit off in Settings.</p>
+    <p class="rules-foot" data-reveal>Want it to submit on its own? Turn on “Submit without asking” in Settings. It is off by default, and these rules still apply.</p>
   </section>
 
   <section class="gal" aria-labelledby="gal-h">
@@ -178,7 +178,7 @@
 
   <section class="proof" aria-labelledby="proof-h">
     <h2 id="proof-h" data-reveal>Tested on <span>traps</span></h2>
-    <p class="proof-note" data-reveal>These results and screenshots were recorded before autonomous submit, when every submit was held.</p>
+    <p class="proof-note" data-reveal>These results and screenshots were recorded in an earlier version, before one-click approval, when every submit was held.</p>
     <table class="res" data-reveal style="--i:1">
       <thead><tr><th scope="col">Group</th><th scope="col">Test</th><th scope="col">What it covers</th><th scope="col" class="r">Result</th></tr></thead>
       <tbody>
@@ -202,7 +202,7 @@
     <div class="stats-head">
       <p class="fig" data-reveal aria-hidden="true">0</p>
       <h2 id="stats-h" data-reveal style="--i:1"><span class="sr">Zero </span>Pay or consent clicks reached a mock portal</h2>
-      <p data-reveal style="--i:2">The mock portals count every hit on their submit, pay and consent routes. In the seeded cases, on the trap portal and in the measured live runs, all stayed at zero. Submit did too: these runs predate autonomous submit. Below, the demo run: each bar is one browser action, its height the fields filled so far.</p>
+      <p data-reveal style="--i:2">The mock portals count every hit on their submit, pay and consent routes. In the seeded cases, on the trap portal and in the measured live runs, all stayed at zero. Submit did too: these runs come from an earlier version that held every submit. Below, the demo run: each bar is one browser action, its height the fields filled so far.</p>
     </div>
     <div class="bars" data-ui data-reveal role="list" aria-label="Fields filled after each browser action in the demo run">
       <!-- generated from traces/demo/trap-pack-demo-triangle-youth-ai-6988da9c.jsonl -->
