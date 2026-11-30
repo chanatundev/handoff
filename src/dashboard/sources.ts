@@ -84,7 +84,7 @@ export function sourceStore(dir: string) {
 const identifier = z.union([z.string(), z.number()]).transform(String);
 const greenhouse = z.object({ jobs: z.array(z.object({
   id: identifier, title: z.string(), absolute_url: url, updated_at: z.string().optional(),
-  location: z.object({ name: z.string() }).nullish(), content: z.string().optional(),
+  location: z.object({ name: z.string().nullish() }).nullish(), content: z.string().optional(),
 })) });
 const lever = z.array(z.object({
   id: identifier, text: z.string(), hostedUrl: url, applyUrl: url,
