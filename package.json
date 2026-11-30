@@ -10,6 +10,9 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "demo": "tsx src/cli.ts demo",
+    "demo:kill": "tsx src/cli.ts demo:kill",
+    "demo:replay": "tsx src/cli.ts demo:replay",
     "handoff": "tsx src/cli.ts",
     "trap-pack": "tsx tests/trap-pack/report.ts"
   },

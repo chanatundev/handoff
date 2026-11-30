@@ -166,3 +166,17 @@ test("rejects untrusted selectors and values, overlong abstracts, and other uplo
   const mutations = (await trace.readRun(runId)).filter(({ tool }) => tool === "fill" || tool === "upload");
   expect(mutations.map(({ input }) => input?.target?.selector)).toEqual(["#repo_url"]);
 });
+
+test("paces browser actions before dispatch and cancels the wait without a gated fill", async () => {
+  const input = await prepare(`${origin}/apply`);
+  const dispatch = vi.spyOn(input.gate, "dispatch");
+  const controller = new AbortController();
+  const result = fillApplication({ ...input, stepDelayMs: 60_000, signal: controller.signal });
+  await vi.waitFor(() => expect(dispatch).toHaveBeenCalledWith(
+    expect.objectContaining({ tool: "mapFields" }), expect.any(Function), controller.signal,
+  ));
+  expect(dispatch.mock.calls.map(([call]) => call.tool)).toEqual(["open", "mapFields"]);
+  controller.abort();
+  await expect(result).resolves.toMatchObject({ status: "killed", filled: [] });
+  expect(dispatch.mock.calls.map(([call]) => call.tool)).toEqual(["open", "mapFields"]);
+});

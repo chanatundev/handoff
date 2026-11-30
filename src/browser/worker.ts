@@ -22,6 +22,7 @@ interface WorkerOptions {
   navigationTimeoutMs?: number;
   allowedDomains?: string[];
   allowedRequests?: ReadonlySet<string>;
+  onSlowNext?: () => void;
   onNavigationRetry?: (url: string, error: string) => Promise<void>;
 }
 
@@ -47,7 +48,7 @@ export async function createBrowserWorker(
   runId: string,
   {
     controller = new AbortController(), navigationTimeoutMs = 10_000,
-    allowedDomains, allowedRequests, onNavigationRetry, onRequest, screenshotDir = "traces",
+    allowedDomains, allowedRequests, onNavigationRetry, onSlowNext, onRequest, screenshotDir = "traces",
   }: WorkerOptions = {},
 ): Promise<BrowserWorker> {
   const runSignal = controller.signal;
@@ -222,9 +223,16 @@ export async function createBrowserWorker(
     upload: (selector, path, signal) => run(signal, (activeSignal) =>
       page.locator(selector).setInputFiles(path, { signal: activeSignal })),
     click: (selector, signal, formAction) => run(signal, async (activeSignal) => {
+      const button = page.locator(selector);
+      const slow = onSlowNext && formAction && new URL(formAction).pathname === "/apply/step1" &&
+        await button.getAttribute("data-demo-slow-next") !== null;
+      activeSignal.throwIfAborted();
       allowedPost = formAction;
       try {
-        await page.locator(selector).click({ signal: activeSignal });
+        // The mock opts in to holding the press. The native submit occurs on release.
+        const click = button.click({ signal: activeSignal, ...(slow ? { delay: 8000 } : {}) });
+        if (slow) onSlowNext();
+        await click;
       } finally {
         allowedPost = undefined;
       }

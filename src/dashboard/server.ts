@@ -16,7 +16,7 @@ const runIdPattern = /^[a-zA-Z0-9_-]+$/;
 const screenshotRoute = /^\/traces\/([a-zA-Z0-9_-]+)\/step-(0|[1-9][0-9]*)\.png$/;
 
 export async function startDashboard(opts: {
-  registry: ToolRegistry;
+  registry: Pick<ToolRegistry, "trace" | "kill">;
   port: number;
   host?: string;
   killOnly?: boolean;

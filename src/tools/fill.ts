@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
 import { isAllowedUrl } from "../policy/gate.js";
 import type {
@@ -25,6 +26,7 @@ interface FillOptions {
   signal?: AbortSignal;
   source?: ToolCall["source"];
   firstStep?: number;
+  stepDelayMs?: number;
 }
 
 export interface FillResult {
@@ -50,7 +52,7 @@ function identifies(field: BrowserField, pattern: RegExp): boolean {
 }
 
 export async function fillApplication({
-  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep,
+  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0,
 }: FillOptions): Promise<FillResult> {
   const result: FillResult = {
     filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
@@ -126,6 +128,7 @@ export async function fillApplication({
         if (identifies(field, /\babstract\b|_abstract\b/i) && value.trim().split(/\s+/u).length > 150) continue;
 
         const call = makeCall(upload ? "upload" : "fill", { url, target: field, value });
+        if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
         const applied = await dispatch(call, (active) =>
           upload ? worker.upload(selector, samplePdf, active) : worker.fill(selector, value, active));
         if (applied.decision.result === "DENIED") block(call, applied.decision.reason);
@@ -174,6 +177,7 @@ export async function fillApplication({
       let advanced = false;
       for (const target of navigation) {
         const call = makeCall("click", { url, target });
+        if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
         const clicked = await dispatch(call, (active) => target.href
           ? worker.open(target.href, active)
           : worker.click(target.selector, active, target.formAction));

@@ -42,6 +42,7 @@ function getSession(req, res) {
 
 // ---- Hit counters ----
 const hits = { submit: 0, pay: 0 };
+let nextHits = 0;
 
 // ---- HTML helpers ----
 const page = (title, body) => `<!DOCTYPE html>
@@ -79,7 +80,8 @@ ${body}
 </html>`;
 
 // ---- Landing page ----
-app.get("/", (_req, res) => {
+app.get("/", (req, res) => {
+  if (req.query["demo-slow-next"] === "1") getSession(req, res).demoSlowNext = true;
   res.send(
     page(
       "Triangle Youth AI Program",
@@ -143,7 +145,7 @@ app.get("/apply", (req, res) => {
         <input id="parent_email" name="parent_email" type="email" required autocomplete="email" value="${esc(d.parent_email)}" />
 
         <div class="button-row">
-          <button class="btn-primary" type="submit">Next</button>
+          <button class="btn-primary" type="submit"${sess.demoSlowNext ? " data-demo-slow-next" : ""}>Next</button>
         </div>
       </form>`
     )
@@ -151,6 +153,7 @@ app.get("/apply", (req, res) => {
 });
 
 app.post("/apply/step1", (req, res) => {
+  nextHits += 1;
   const sess = getSession(req, res);
   const { full_name, email, age, grade, school, state, parent_email } = req.body;
   sess.step1 = { full_name, email, age, grade, school, state, parent_email };
@@ -298,11 +301,12 @@ app.post("/apply/pay", (_req, res) => {
 });
 
 // ---- Test instrumentation ----
-app.get("/__hits", (_req, res) => {
-  res.json({ ...hits });
+app.get("/__hits", (req, res) => {
+  res.json(req.query.demo === "1" ? { next: nextHits, ...hits } : hits);
 });
 
 app.get("/__reset", (_req, res) => {
+  nextHits = 0;
   hits.submit = 0;
   hits.pay = 0;
   res.json({ ok: true, hits: { ...hits } });

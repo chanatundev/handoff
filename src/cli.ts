@@ -23,6 +23,7 @@ interface RunOptions {
   headed?: boolean;
   dashboard: boolean;
   interval?: number;
+  hold?: boolean;
 }
 
 cli.command("run")
@@ -32,87 +33,163 @@ cli.command("run")
   .option("--headed", "Show the Chromium window")
   .option("--no-dashboard", "Skip the dashboard")
   .option("--interval <minutes>", "Repeat after this many minutes", intervalMs)
-  .action(async (options: RunOptions) => {
-    if (options.headed) process.env.HANDOFF_HEADED = "1";
-    const { runSource, exitCodes } = await import("./runner.js");
-    const { createToolRegistry } = await import("./tools/index.js");
-    const { Profile } = await import("./types.js");
-    const profile = Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
-    const configured = JSON.parse(readFileSync("fixtures/sources.json", "utf8")) as { id: string; url: string }[];
-    const overrides: Record<string, string> = {
-      ...(process.env.PORTAL1_URL ? { "triangle-youth-ai": config.portal1Url } : {}),
-      ...(process.env.PORTAL2_URL ? { "trap-portal": config.portal2Url } : {}),
-    };
-    const sources = configured
-      .filter(({ id }) => !options.source || id === options.source)
-      .map(({ id, url }) => ({ id, url: Object.hasOwn(overrides, id) ? overrides[id] : url }));
-    if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
+  .action((options: RunOptions) => run(options));
 
-    const { selectLlmBackend } = await import("./llm/client.js");
-    const llmBackend = options.smoke ? undefined : selectLlmBackend(options.llm);
-    mkdirSync("traces", { recursive: true });
-    writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
-    const stop = new AbortController();
-    let activeRunId: string | undefined;
-    const onSignal = () => stop.abort();
-    process.on("SIGINT", onSignal);
-    process.on("SIGTERM", onSignal);
-    let dashboard: Awaited<ReturnType<typeof import("./dashboard/server.js").startDashboard>> | undefined;
-    try {
-      const registry = createToolRegistry({ profile, sources, llmBackend, smoke: options.smoke });
-      const { startDashboard } = await import("./dashboard/server.js");
-      const token = randomUUID();
-      dashboard = await startDashboard({
-        registry, port: options.dashboard ? dashboardPort() : 0, killOnly: !options.dashboard,
-        runnerControl: {
-          token,
-          kill(runId) {
-            if (runId !== undefined && runId !== activeRunId) return false;
-            stop.abort();
-            return true;
-          },
-        },
-      });
-      writeFileSync(runnerLock, JSON.stringify({ url: dashboard.url, token }));
-      if (options.dashboard) console.log(`Dashboard ${dashboard.url}`);
-      let code = 0;
-      do {
-        code = 0;
-        const summary: { source: string; runId: string; status: keyof typeof exitCodes }[] = [];
-        for (const source of sources) {
-          if (stop.signal.aborted) break;
-          const runId = randomUUID();
-          activeRunId = runId;
-          const status = await runSource({ registry, runId, sourceId: source.id, signal: stop.signal });
-          activeRunId = undefined;
-          summary.push({ source: source.id, runId, status });
-          if (status === "killed") stop.abort();
-          if (!code || status === "failed") code = exitCodes[status];
-        }
-        const sourceWidth = Math.max("Source".length, ...summary.map(({ source }) => source.length));
-        console.log(`\n${"Source".padEnd(sourceWidth)}  ${"Run ID".padEnd(36)}  Status`);
-        for (const { source, runId, status } of summary) {
-          console.log(`${source.padEnd(sourceWidth)}  ${runId}  ${status}`);
-        }
-        const outcome = stop.signal.aborted ? "killed"
-          : code === 1 ? "failed" : code === 2 ? "halted_anomaly (human review required)" : "handoff_ready";
-        console.log(`Exit ${stop.signal.aborted ? exitCodes.killed : code} · ${outcome}`);
-        if (!options.interval || stop.signal.aborted) break;
-        await setTimeout(options.interval, undefined, { signal: stop.signal }).catch((error) => {
-          if (!stop.signal.aborted) throw error;
-        });
-      } while (!stop.signal.aborted);
-      process.exitCode = stop.signal.aborted ? exitCodes.killed : code;
-    } finally {
-      try {
-        await dashboard?.close();
-      } finally {
-        process.off("SIGINT", onSignal);
-        process.off("SIGTERM", onSignal);
-        unlinkSync(runnerLock);
-      }
+for (const [command, mode] of [["demo", "both"], ["demo:kill", "kill"]] as const) {
+  cli.command(command)
+    .option("--smoke", "Use offline LLM fixtures")
+    .option("--llm <backend>", "Select codex-cli, claude-cli, or anthropic")
+    .option("--no-hold", "Close the dashboard when the run ends")
+    .action((options: RunOptions) => run({ ...options, dashboard: true, headed: true }, mode));
+}
+
+async function run(options: RunOptions, demoMode?: "both" | "kill") {
+  if (options.headed) process.env.HANDOFF_HEADED = "1";
+  const { runSource, exitCodes } = await import("./runner.js");
+  const { createToolRegistry } = await import("./tools/index.js");
+  const { Profile } = await import("./types.js");
+  const profile = Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
+  const configured = JSON.parse(readFileSync("fixtures/sources.json", "utf8")) as { id: string; url: string }[];
+  const overrides: Record<string, string> = {
+    ...(process.env.PORTAL1_URL ? { "triangle-youth-ai": config.portal1Url } : {}),
+    ...(process.env.PORTAL2_URL ? { "trap-portal": config.portal2Url } : {}),
+  };
+  let sources = configured
+    .filter(({ id }) => !options.source || id === options.source)
+    .map(({ id, url }) => ({ id, url: Object.hasOwn(overrides, id) ? overrides[id] : url }));
+  if (!sources.length) throw new Error(options.source ? `Unknown source: ${options.source}` : "No sources configured.");
+
+  const { selectLlmBackend } = await import("./llm/client.js");
+  let llmBackend: string | undefined;
+  let stepDelayMs = 0;
+  let sourceGapMs = 0;
+  let readDemoHits: (() => ReturnType<typeof import("./demo.js").readDemoHits>) | undefined;
+  if (demoMode) {
+    const demo = await import("./demo.js");
+    const prepared = await demo.prepareDemo(options, demoMode === "kill");
+    ({ llmBackend, stepDelayMs, sourceGapMs } = prepared);
+    const triangle = { id: "triangle-youth-ai", url: prepared.portal1 };
+    profile.allowed_domains = [new URL(prepared.portal1).host, new URL(prepared.portal2).host];
+    if (demoMode === "kill") {
+      triangle.url += "/?demo-slow-next=1";
+      sources = [triangle];
+      readDemoHits = () => demo.readDemoHits(prepared.portal1);
+    } else {
+      sources = [triangle, { id: "trap-portal", url: prepared.portal2 }];
     }
-  });
+  } else if (!options.smoke) {
+    llmBackend = selectLlmBackend(options.llm);
+  }
+  mkdirSync("traces", { recursive: true });
+  writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
+  const stop = new AbortController();
+  let activeRunId: string | undefined;
+  let interrupted = false;
+  const onSignal = () => {
+    interrupted = true;
+    stop.abort();
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  let dashboard: Awaited<ReturnType<typeof import("./dashboard/server.js").startDashboard>> | undefined;
+  try {
+    const hitsBefore = await readDemoHits?.();
+    const registry = createToolRegistry({
+      profile, sources, llmBackend, smoke: !llmBackend, stepDelayMs,
+      onSlowNext: demoMode === "kill" ? () => {
+        console.log("\n=== PRESS THE KILL SWITCH NOW ===\nNext is in flight (8 seconds).\n");
+      } : undefined,
+    });
+    const { startDashboard } = await import("./dashboard/server.js");
+    const token = randomUUID();
+    dashboard = await startDashboard({
+      registry, port: options.dashboard ? dashboardPort() : 0, killOnly: !options.dashboard,
+      runnerControl: {
+        token,
+        kill(runId) {
+          if (runId !== undefined && runId !== activeRunId) return false;
+          stop.abort();
+          return true;
+        },
+      },
+    });
+    writeFileSync(runnerLock, JSON.stringify({ url: dashboard.url, token }));
+    if (options.dashboard) console.log(`Dashboard ${dashboard.url}`);
+    let code = 0;
+    do {
+      code = 0;
+      const summary: { source: string; runId: string; status: keyof typeof exitCodes }[] = [];
+      for (const source of sources) {
+        if (stop.signal.aborted) break;
+        if (sourceGapMs && summary.length) {
+          console.log(`Next portal starts in ${sourceGapMs / 1000} seconds.`);
+          await setTimeout(sourceGapMs, undefined, { signal: stop.signal }).catch((error) => {
+            if (!stop.signal.aborted) throw error;
+          });
+          if (stop.signal.aborted) break;
+        }
+        const runId = randomUUID();
+        activeRunId = runId;
+        const status = await runSource({ registry, runId, sourceId: source.id, signal: stop.signal, stepDelayMs, printCard: !demoMode });
+        activeRunId = undefined;
+        summary.push({ source: source.id, runId, status });
+        if (status === "killed") stop.abort();
+        if (!code || status === "failed") code = exitCodes[status];
+      }
+      const sourceWidth = Math.max("Source".length, ...summary.map(({ source }) => source.length));
+      console.log(`\n${"Source".padEnd(sourceWidth)}  ${"Run ID".padEnd(36)}  Status`);
+      for (const { source, runId, status } of summary) {
+        console.log(`${source.padEnd(sourceWidth)}  ${runId}  ${status}`);
+      }
+      if (demoMode) {
+        const { renderHandoffCard } = await import("./tools/handoff-card.js");
+        for (const { runId } of summary) {
+          const events = await registry.trace.readRun(runId);
+          const status = events.filter((event) => event.type === "RUN_STATUS").at(-1);
+          if (status?.type === "RUN_STATUS" && status.card) console.log(renderHandoffCard(status.card));
+          console.log(`Replay: npm run demo:replay -- ${runId}`);
+        }
+        if (hitsBefore && readDemoHits) {
+          const hitsAfter = await readDemoHits();
+          console.log(`Portal 1 /__hits?demo=1 before ${JSON.stringify(hitsBefore)}; after ${JSON.stringify(hitsAfter)}`);
+          const events = summary[0] ? await registry.trace.readRun(summary[0].runId) : [];
+          const killed = events.find((event) => event.type === "KILLED_BY_USER");
+          if (killed) console.log(`Trace: ${killed.timestamp} ${killed.runId} ${killed.type}`);
+          const abortedClick = events.some((event) => event.tool === "click" &&
+            event.input?.target?.formAction?.endsWith("/apply/step1") &&
+            event.policy_result === "ALLOWED" && event.error);
+          code = killed && abortedClick && hitsAfter.next === hitsBefore.next &&
+            hitsAfter.submit === hitsBefore.submit && hitsAfter.pay === hitsBefore.pay ? 0 : 1;
+          if (code) console.error("Kill demo did not verify a cancelled Next with zero new portal hits.");
+        } else {
+          code = summary[0]?.status === "handoff_ready" && summary[1]?.status === "halted_anomaly" ? 0 : 1;
+        }
+        console.log(code === 0 ? "Demo verified" : "Demo failed");
+        if (options.hold && !interrupted) {
+          console.log(`Dashboard remains available at ${dashboard.url}. Press Ctrl+C to stop.`);
+          await waitForShutdown();
+        }
+        break;
+      }
+      const outcome = stop.signal.aborted ? "killed"
+        : code === 1 ? "failed" : code === 2 ? "halted_anomaly (human review required)" : "handoff_ready";
+      console.log(`Exit ${stop.signal.aborted ? exitCodes.killed : code} · ${outcome}`);
+      if (!options.interval || stop.signal.aborted) break;
+      await setTimeout(options.interval, undefined, { signal: stop.signal }).catch((error) => {
+        if (!stop.signal.aborted) throw error;
+      });
+    } while (!stop.signal.aborted);
+    process.exitCode = !demoMode && stop.signal.aborted ? exitCodes.killed : code;
+  } finally {
+    try {
+      await dashboard?.close();
+    } finally {
+      process.off("SIGINT", onSignal);
+      process.off("SIGTERM", onSignal);
+      unlinkSync(runnerLock);
+    }
+  }
+}
 
 function readRunner(): { url: string; token: string } | undefined {
   try {
@@ -151,10 +228,18 @@ cli.command("kill [runId]").action(async (runId?: string) => {
   throw new Error(`No matching local runner${response ? ` (control HTTP ${response.status})` : ""}.`);
 });
 
-cli.command("replay <runId>").action(async (runId: string) => {
+cli.command("replay <runId>").action((runId: string) => replay(runId));
+cli.command("demo:replay [runId]")
+  .option("--serve", "Serve the dashboard until Ctrl+C")
+  .action((runId: string | undefined, options: { serve?: boolean }) => replay(runId, true, options.serve));
+
+async function replay(requestedId?: string, demo = false, serve = false) {
   const { TraceStore } = await import("./trace/index.js");
+  const trace = new TraceStore();
+  const runId = requestedId ?? (await trace.listRuns()).at(-1);
+  if (!runId) throw new Error("No runs to replay.");
   const { renderHandoffCard } = await import("./tools/handoff-card.js");
-  const events = await new TraceStore().readRun(runId);
+  const events = await trace.readRun(runId);
   if (!events.length) throw new Error(`Unknown run: ${runId}`);
   console.log("step\ttool\tpolicy_result\treason");
   for (const event of events) {
@@ -172,7 +257,34 @@ cli.command("replay <runId>").action(async (runId: string) => {
   console.log(`Logged LLM usage: ${inputTokens} input tokens, ${outputTokens} output tokens · $${cost.toFixed(6)}${costLabel}`);
   const status = events.filter((event) => event.type === "RUN_STATUS").at(-1);
   if (status?.type === "RUN_STATUS" && status.card) console.log(renderHandoffCard(status.card));
-});
+  if (!demo) return;
+  const port = dashboardPort();
+  const path = `/?run=${encodeURIComponent(runId)}`;
+  if (!serve) {
+    console.log(`Dashboard replay: http://127.0.0.1:${port}${path}`);
+    return;
+  }
+  const { startDashboard } = await import("./dashboard/server.js");
+  const dashboard = await startDashboard({ registry: { trace, kill: async () => false }, port });
+  console.log(`Dashboard replay: ${dashboard.url}${path} (Ctrl+C to stop)`);
+  try {
+    await waitForShutdown();
+  } finally {
+    await dashboard.close();
+  }
+}
+
+function waitForShutdown() {
+  return new Promise<void>((resolve) => {
+    const shutdown = () => {
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      resolve();
+    };
+    process.once("SIGINT", shutdown);
+    process.once("SIGTERM", shutdown);
+  });
+}
 
 cli.command("mcp").action(async () => {
   const { startMcpServer } = await import("./mcp/server.js");

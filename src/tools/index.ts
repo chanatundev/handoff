@@ -55,6 +55,8 @@ export interface ToolRegistryOptions {
   smokeFixturesDir?: string;
   sources?: readonly { id: string; url: string; allowedGets?: string[]; searchResult?: unknown }[];
   screenshotDir?: string;
+  stepDelayMs?: number;
+  onSlowNext?: () => void;
   onBrowserRequest?: (request: BrowserRequestAudit) => void;
   trace?: TraceWriter;
   stepCap?: number;
@@ -122,7 +124,7 @@ export function createToolRegistry({
   ],
   trace = new TraceStore({ profile: runProfile }),
   stepCap = config.stepCap,
-  navigationTimeoutMs, screenshotDir, onBrowserRequest,
+  navigationTimeoutMs, screenshotDir, onBrowserRequest, stepDelayMs, onSlowNext,
   spendCapUsd = config.spendCapUsd,
 }: ToolRegistryOptions) {
   const profile = structuredClone(runProfile);
@@ -230,7 +232,7 @@ export function createToolRegistry({
               session.routes = { requests, forms };
               const worker = await (session.worker ??= createBrowserWorker(context.runId, {
                 controller: session.controller, allowedDomains: [new URL(url).host],
-                allowedRequests: requests, navigationTimeoutMs, screenshotDir, onRequest: onBrowserRequest,
+                allowedRequests: requests, navigationTimeoutMs, screenshotDir, onSlowNext, onRequest: onBrowserRequest,
                 onNavigationRetry: (url, error) => record(context, {
                   tool: "open", type: "STEP", observation: { url, retry: 1 }, error,
                 }),
@@ -294,7 +296,7 @@ export function createToolRegistry({
 
               session.fill = await fillApplication({
                 ...context, worker: (await session.worker)!, gate: session.gate, llm: session.llm, trace,
-                profile, startUrl: op.form_url, signal: active, firstStep: step + 1,
+                profile, startUrl: op.form_url, signal: active, firstStep: step + 1, stepDelayMs,
               });
               return session.fill;
             }

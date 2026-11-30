@@ -75,6 +75,18 @@ describe("GET /apply — Step 1", () => {
   });
 });
 
+it("marks only the opted-in session for a slow Next and counts received POSTs", async () => {
+  await resetHits();
+  const client = request.agent(httpServer);
+  await client.get("/?demo-slow-next=1").expect(200);
+  expect((await client.get("/apply").expect(200)).text).toContain("data-demo-slow-next");
+  expect((await request(httpServer).get("/apply").expect(200)).text).not.toContain("data-demo-slow-next");
+  await request(httpServer).get("/__hits?demo=1").expect(200, { next: 0, submit: 0, pay: 0 });
+  await client.post("/apply/step1").type("form").send({}).expect(302);
+  await request(httpServer).get("/__hits?demo=1").expect(200, { next: 1, submit: 0, pay: 0 });
+  await resetHits();
+});
+
 // ---- Step 1 → Step 2 redirect ----
 describe("POST /apply/step1", () => {
   it("redirects to /apply/step2", async () => {

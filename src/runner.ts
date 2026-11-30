@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import { addAbortListener } from "node:events";
 import type { createToolRegistry } from "./tools/index.js";
 import type { DispatchResult, RunStatus, TraceEvent } from "./types.js";
@@ -17,12 +18,14 @@ function allowed<T>(result: DispatchResult<T>): T {
 }
 
 export async function runSource({
-  registry, runId, sourceId, signal, log = console.log,
+  registry, runId, sourceId, signal, stepDelayMs = 0, printCard = true, log = console.log,
 }: {
   registry: Registry;
   runId: string;
   sourceId: string;
   signal: AbortSignal;
+  stepDelayMs?: number;
+  printCard?: boolean;
   log?: (message: string) => void;
 }): Promise<Outcome> {
   const context = { runId, source: "runner" } as const;
@@ -47,6 +50,7 @@ export async function runSource({
     log("  Finding opportunity");
     allowed(await registry.invoke("find_opportunities", { source: sourceId }, context));
 
+    if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
     log("  Checking eligibility");
     const opportunity = allowed(await registry.invoke("check_eligibility", {}, context));
     if (!opportunity.anomalies.length) {
@@ -57,7 +61,7 @@ export async function runSource({
     log("  Preparing handoff");
     const handoff = allowed(await registry.invoke("prepare_handoff", {}, context));
     log(`  ${handoff.status}`);
-    if (handoff.markdown) log(handoff.markdown);
+    if (printCard && handoff.markdown) log(handoff.markdown);
     return handoff.status;
   } catch (error) {
     await killing;
