@@ -225,3 +225,36 @@ public page server-side (no cookies); if LinkedIn returns an auth wall, fail
 with `hint: "LinkedIn needs sign-in. Use More → Save to PDF on your profile and
 upload it, or use your CV."`. If `documentId`, extract text from the PDF/DOCX.
 Results are returned for review; the UI decides what to save.
+
+---
+
+# v5 additions (submit on approval)
+
+Owner decision: Handoff does **not** submit by itself by default. Runs fill
+everything and end at `handoff_ready` ("Ready to submit"). The user approves
+with one click per application, or "Submit all ready" for several.
+
+- `Settings.autoSubmit` stays but **defaults to `false`** (advanced option:
+  "Submit without asking"). Existing `.handoff/settings.json` files written by
+  v4 with `autoSubmit: true` are migrated to `false` once (record
+  `settingsVersion: 5`).
+- Approval is the human confirmation for the safety rubric. Approved submits
+  still pass every code-enforced rule (eligible, no flags, required fields,
+  same site, daily limit, sample-profile guard; Pay/Sign/Consent always
+  denied).
+
+## Endpoints
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/api/submit` | `{ runIds: string[] }` (1..50, each must be a finished `handoff_ready` run) | 202 `{ jobs: Job[] }` — one submit job per run, `trigger: "approval"`, queued like other jobs |
+
+A submit job re-opens the application in a fresh browser context, re-fills it
+from the values recorded in the original run's trace (no model calls unless a
+field changed shape; then the fill stage model may re-map), and clicks the
+final submit. It ends `submitted` (card records the confirmation page) or
+`halted_anomaly`/`failed` with the rule that blocked it. Its `Job` carries
+`approvalOf: string` (the original runId). The original run's card gains
+`submittedBy: <submit runId>` once submitted, so lists show it as Submitted.
+
+`Job.trigger` adds `"approval"`. `GET /api/jobs` rows include `approvalOf`.
