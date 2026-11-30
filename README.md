@@ -134,6 +134,37 @@ You can also trigger the kill switch from another terminal:
 npm run handoff -- kill [runId]
 ```
 
+## Serve mode
+
+Start the long-lived local dashboard and runner:
+
+```bash
+npm run serve
+# or
+npm run handoff -- serve
+```
+
+Open the URL printed by the server. It defaults to `http://127.0.0.1:4100`.
+Set `HANDOFF_DASHBOARD_PORT` to use another port. Start the configured portals
+before launching jobs.
+
+Queue sources from the dashboard or enable the schedule in Settings. Scheduling
+starts after the configured interval and repeats until disabled or the server
+stops. The default is off. Each run gets its own browser session and shared
+spend limit across discovery, eligibility, drafting, and field mapping. Choose
+models per stage or select Smoke for offline model fixtures. Eligible runs
+prepare a handoff card for human review.
+
+Settings and the editable profile stay in `.handoff/`, alongside uploaded
+documents. The runner uses the latest uploaded CV when a form maps a file
+field. Use `npm run handoff -- kill [runId]` to stop one run or clear all active
+and queued work. An enabled schedule continues to queue future runs. Ctrl+C
+stops the server and scheduler.
+
+The dashboard sends the injected page token as `X-Handoff-Token` on write
+requests. See the [dashboard API contract](docs/dashboard-api.md) for request
+bodies, responses, and live run events.
+
 ## MCP Server
 
 Handoff exposes the same 6 gated tools over stdio via `@modelcontextprotocol/sdk`:

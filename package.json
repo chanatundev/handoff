@@ -14,7 +14,8 @@
     "demo:kill": "tsx src/cli.ts demo:kill",
     "demo:replay": "tsx src/cli.ts demo:replay",
     "handoff": "tsx src/cli.ts",
-    "trap-pack": "tsx tests/trap-pack/report.ts"
+    "trap-pack": "tsx tests/trap-pack/report.ts",
+    "serve": "tsx src/cli.ts serve"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
@@ -30,6 +31,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
     "@types/express": "^5.0.6",
+    "@types/multer": "^2.3.0",
     "@types/node": "^20.19.0",
     "@types/supertest": "^7.2.1",
     "supertest": "^7.3.2",

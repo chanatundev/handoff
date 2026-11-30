@@ -4,11 +4,20 @@ import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { TraceEvent as EventSchema, type TraceEvent, type TraceWriter, type Profile } from '../types.js';
 
+function profilePii(profile: Profile) {
+  return [profile.full_name, profile.email, profile.parent_guardian_name, profile.parent_guardian_email];
+}
+
+function orderedPii(values: (string | null | undefined)[]) {
+  return [...new Set(values.filter((value): value is string => Boolean(value?.trim())))].sort((a, b) => b.length - a.length);
+}
+
 export class TraceStore implements TraceWriter {
   private db: Database.Database;
   private listeners = new Map<string, Set<(event: TraceEvent) => void>>();
   private dir: string;
   private pii: string[];
+  private runPii = new Map<string, string[]>();
   constructor(options: { dir?: string; dbPath?: string; profile?: Profile; pii?: string[] } = {}) {
     this.dir = options.dir ?? 'traces';
     mkdirSync(this.dir, { recursive: true });
@@ -17,25 +26,54 @@ export class TraceStore implements TraceWriter {
     this.db = new Database(dbPath);
     this.db.exec('CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY); CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, event TEXT NOT NULL)');
     const profile = options.profile ?? JSON.parse(readFileSync('fixtures/profile.json', 'utf8')) as Profile;
-    this.pii = (options.pii ?? [profile.full_name, profile.email, profile.parent_guardian_name, profile.parent_guardian_email]).filter(Boolean).sort((a,b) => b.length-a.length);
+    this.pii = orderedPii(options.pii ?? profilePii(profile));
+  }
+  setRunProfile(runId: string, profile: Profile, extra: (string | null | undefined)[]): () => void {
+    this.runPii.set(runId, orderedPii([...profilePii(profile), ...extra]));
+    return () => { this.runPii.delete(runId); };
+  }
+  addRunPii(runId: string, extra: string[]): void {
+    const current = this.runPii.get(runId);
+    if (current) this.runPii.set(runId, orderedPii([...current, ...extra]));
   }
   async write(event: TraceEvent): Promise<void> {
     const parsed = EventSchema.parse(event);
     if (!/^[a-zA-Z0-9_-]+$/.test(parsed.runId)) throw new Error('Invalid run ID');
+    const pii = this.runPii.get(parsed.runId) ?? this.pii;
     const redact = (value: unknown): unknown => {
-      if (typeof value === 'string') return this.pii.reduce((s, p) => s.split(p).join('[REDACTED]'), value);
+      if (typeof value === 'string') {
+        return pii.reduce((s, p) => p.length >= 3 ? s.split(p).join('[REDACTED]') :
+          s === p ? '[REDACTED]' : s, value);
+      }
       if (Array.isArray(value)) return value.map(redact);
       if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [k,redact(v)]));
       return value;
     };
+    const redactedUrl = (url: string) => redact(url) === url ? url : "https://redacted.invalid/";
+    const input = redact(parsed.input) as typeof parsed.input;
+    if (input && parsed.input?.url) input.url = redactedUrl(parsed.input.url);
+    const card = parsed.type === 'RUN_STATUS' ? parsed.card : undefined;
     const safe = EventSchema.parse({
       ...parsed,
       tool: redact(parsed.tool),
-      input: redact(parsed.input),
+      input,
       observation: redact(parsed.observation),
-      decision: redact(parsed.decision),
+      decision: parsed.decision && { ...parsed.decision, reason: redact(parsed.decision.reason) },
       error: redact(parsed.error),
-      ...(parsed.type === 'RUN_STATUS' && parsed.card ? { card: redact(parsed.card) } : {}),
+      ...(card ? { card: {
+        ...redact(card) as typeof card,
+        screenshot_path: card.screenshot_path,
+        opportunity: {
+          ...redact(card.opportunity) as typeof card.opportunity,
+          url: redactedUrl(card.opportunity.url),
+          form_url: redact(card.opportunity.form_url) === card.opportunity.form_url ? card.opportunity.form_url : null,
+          deadline: redact(card.opportunity.deadline) === card.opportunity.deadline ? card.opportunity.deadline : null,
+          eligibility: card.opportunity.eligibility,
+          fee_usd: card.opportunity.fee_usd,
+          minors_allowed: card.opportunity.minors_allowed,
+          parent_consent_required: card.opportunity.parent_consent_required,
+        },
+      } } : {}),
     });
     const json = JSON.stringify(safe);
     this.db.transaction(() => {

@@ -18,7 +18,7 @@ function allowed<T>(result: DispatchResult<T>): T {
 }
 
 export async function runSource({
-  registry, runId, sourceId, signal, stepDelayMs = 0, printCard = true, log = console.log,
+  registry, runId, sourceId, signal, stepDelayMs = 0, printCard = true, recordStart = true, log = console.log,
 }: {
   registry: Registry;
   runId: string;
@@ -26,6 +26,7 @@ export async function runSource({
   signal: AbortSignal;
   stepDelayMs?: number;
   printCard?: boolean;
+  recordStart?: boolean;
   log?: (message: string) => void;
 }): Promise<Outcome> {
   const context = { runId, source: "runner" } as const;
@@ -44,7 +45,7 @@ export async function runSource({
 
   try {
     signal.throwIfAborted();
-    await recordStatus("running");
+    if (recordStart) await recordStatus("running");
     signal.throwIfAborted();
     log(`Run ${runId} · ${sourceId}`);
     log("  Finding opportunity");
@@ -54,6 +55,10 @@ export async function runSource({
     log("  Checking eligibility");
     const opportunity = allowed(await registry.invoke("check_eligibility", {}, context));
     if (!opportunity.anomalies.length) {
+      if (opportunity.eligibility === "eligible" && opportunity.form_url && registry.draftTopic) {
+        log("  Drafting application answer");
+        allowed(await registry.invoke("draft_answer", { topic: registry.draftTopic }, context));
+      }
       log("  Filling application");
       allowed(await registry.invoke("fill_form", {}, context));
     }

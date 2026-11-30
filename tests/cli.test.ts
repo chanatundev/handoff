@@ -6,6 +6,7 @@ import { createServer } from "node:http";
 import type { RequestListener, Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 
 const root = process.cwd();
@@ -160,3 +161,48 @@ test("kill ignores a stale lock that contains an unrelated process ID", async ()
     unrelated.kill();
   }
 });
+
+test("serve completes an offline dashboard job with the stored profile and uploaded CV", async () => {
+  const { child, result } = handoff("serve");
+  let output = "";
+  child.stdout.on("data", chunk => { output += chunk; });
+  try {
+    await vi.waitFor(() => expect(output).toMatch(/Dashboard http:\/\/127\.0\.0\.1:[1-9]\d*/), { timeout: 8000 });
+    const url = output.match(/Dashboard (http:\/\/127\.0\.0\.1:\d+)/)![1];
+    const http = request(url);
+    const page = await http.get("/").expect(200);
+    const token = page.text.match(/<meta name="handoff-token" content="([^"]+)">/)![1];
+    const auth = { "X-Handoff-Token": token, Origin: url };
+    const settings = (await http.get("/api/settings").expect(200)).body;
+    for (const stage of Object.keys(settings.stages)) {
+      settings.stages[stage] = { backend: "smoke", model: null, effort: null };
+    }
+    await http.put("/api/settings").set(auth).send(settings).expect(200);
+    const { documents: _, ...profile } = (await http.get("/api/profile").expect(200)).body;
+    profile.full_name = "Local Dashboard Applicant";
+    await http.put("/api/profile").set(auth).send(profile).expect(200);
+    await http.post("/api/profile/documents").set(auth).field("kind", "cv")
+      .attach("file", await readFile(join(cwd, "fixtures/sample-resume.pdf")), "private-resume.pdf").expect(201);
+    const { body } = await http.post("/api/jobs").set(auth)
+      .send({ sources: ["triangle-youth-ai"] }).expect(202);
+    const { runId } = body.jobs[0];
+    await vi.waitFor(async () => {
+      const { body: jobs } = await http.get("/api/jobs").expect(200);
+      expect(jobs[0]).toMatchObject({ runId, status: "handoff_ready", trigger: "manual" });
+    }, { timeout: 12_000 });
+    const card = (await http.get(`/api/runs/${runId}/card`).expect(200)).body;
+    expect(card.filled_fields).toEqual(expect.arrayContaining([
+      { selector: "#full_name", value: "[REDACTED]" },
+      { selector: "#attachment", value: "[REDACTED]" },
+    ]));
+    const jsonl = await readFile(join(cwd, "traces", runId + ".jsonl"), "utf8");
+    expect(jsonl).toContain('"tool":"draft_answer"');
+    expect(jsonl).not.toContain("Local Dashboard Applicant");
+    expect(jsonl).not.toContain("private-resume.pdf");
+    expect(await (await fetch(urls[0] + "/__hits")).json()).toEqual({ submit: 0, pay: 0 });
+    expect((await handoff("kill").result).code).toBe(0);
+  } finally {
+    child.kill("SIGINT");
+    await result;
+  }
+}, 30_000);

@@ -13,3 +13,5 @@ traces/*.sqlite*
 
 # Design-skill working files
 /.taste-skill/
+
+/.handoff/

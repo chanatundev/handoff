@@ -2,11 +2,11 @@ import { once } from "node:events";
 import { realpath } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { isIP } from "node:net";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
 import type { createToolRegistry } from "../tools/index.js";
+import { agentError, createAgent, type AgentOptions } from "./control.js";
 import type { TraceEvent } from "../types.js";
 
 type ToolRegistry = ReturnType<typeof createToolRegistry>;
@@ -18,13 +18,36 @@ const screenshotRoute = /^\/traces\/([a-zA-Z0-9_-]+)\/step-(0|[1-9][0-9]*)\.png$
 export async function startDashboard(opts: {
   registry: Pick<ToolRegistry, "trace" | "kill">;
   port: number;
-  host?: string;
+  host?: "127.0.0.1";
+  agent?: AgentOptions;
   killOnly?: boolean;
   runnerControl?: { token: string; kill(runId?: string): boolean };
-}): Promise<{ url: string; close(): Promise<void> }> {
+}): Promise<{ url: string; token?: string; close(): Promise<void> }> {
   const { registry, port, host = "127.0.0.1" } = opts;
   const { trace } = registry;
+  if (host !== "127.0.0.1") throw new Error("Dashboard requires the IPv4 loopback address.");
   const app = express();
+  const agent = opts.agent && createAgent(trace, opts.agent);
+  let url: string;
+  if (agent) {
+    app.use((req, res, next) => {
+      if (req.get("Host") !== new URL(url).host) return res.status(403).json({ error: "forbidden" });
+      res.set("Cache-Control", "no-store");
+      if (["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) {
+        const origin = req.get("Origin");
+        const cliKill = req.method === "POST" && req.path === "/api/kill" && origin === undefined &&
+          req.get("X-Handoff-Control") === agent.token;
+        if ((origin !== undefined && origin !== url) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
+          return res.status(403).json({ error: "forbidden" });
+        }
+      }
+      next();
+    });
+    app.get(["/", "/index.html"], (_req, res) => {
+      res.type("html").send(agent.renderIndex(join(projectRoot, "src/dashboard/public/index.html")));
+    });
+    app.use("/api", agent.router);
+  }
 
   app.use((req, res, next) => {
     if (opts.killOnly && (req.method !== "POST" || req.path !== "/api/kill")) {
@@ -127,18 +150,25 @@ export async function startDashboard(opts: {
     res.sendStatus(await registry.kill(runId) ? 204 : 404);
   });
 
+  if (agent) {
+    app.use("/api", (_req, res) => res.status(404).json({ error: "not found" }));
+    app.use(agentError);
+  }
   const server = createServer(app);
   const listening = once(server, "listening");
   server.listen(port, host);
   await listening;
   const address = server.address() as AddressInfo;
-  const hostname = isIP(host) === 6 ? `[${host}]` : host;
+  url = `http://${host}:${address.port}`;
+  agent?.start();
   let closing: Promise<void> | undefined;
   return {
-    url: `http://${hostname}:${address.port}`,
+    url, token: agent?.token,
     close() {
       return closing ??= new Promise<void>((done, reject) => {
-        server.close((error) => error ? reject(error) : done());
+        server.close((error) => {
+          void Promise.resolve(agent?.close()).then(() => error ? reject(error) : done(), reject);
+        });
         // EventSource connections otherwise keep the HTTP server open.
         server.closeAllConnections();
       });

@@ -1,10 +1,11 @@
-import { accessSync, constants, statSync } from "node:fs";
+import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { config } from "../config.js";
 import {
   Opportunity,
+  Profile as ProfileSchema,
   type BrowserSnapshot,
   type FieldMapping,
   type LlmClient,
@@ -58,6 +59,7 @@ export interface LlmClientOptions {
   spendCapUsd?: number;
   smoke?: boolean;
   smokeFixturesDir?: string;
+  adaptSmokeProfile?: boolean;
   maxTokens?: number;
   maxRetries?: number;
   baseDelayMs?: number;
@@ -234,10 +236,18 @@ class HandoffLlmClient implements LlmClient {
     signal?: AbortSignal,
   ): Promise<LlmResult<FieldMapping[]>> {
     const { system, user } = buildMapFieldsPrompt(snapshot, profile);
-    return this.executeComplete(
-      { system, user, schema: FieldMappingsSchema, signal },
-      "mapFields",
-    );
+    const result = await this.executeComplete({ system, user, schema: FieldMappingsSchema, signal }, "mapFields");
+    if (!this.smoke || !this.options.adaptSmokeProfile) return result;
+
+    const baseline = ProfileSchema.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
+    const fields = ["full_name", "email", "age", "grade", "school", "state", "parent_guardian_email", "attachment_path"] as const;
+    const replacements = new Map(fields.map(key => [String(baseline[key]), profile[key]?.toString() ?? ""]));
+    for (const [key, value] of Object.entries(baseline.answer_library)) {
+      replacements.set(value, profile.answer_library[key] ?? "");
+    }
+    return { ...result, json: result.json.map(({ selector, value }) => ({
+      selector, value: replacements.get(value) ?? value,
+    })) };
   }
 
   private async executeComplete<S extends z.ZodType>(
@@ -284,7 +294,7 @@ class HandoffLlmClient implements LlmClient {
 
     if (this.cliBackend) {
       return completeWithCli(this.cliBackend, this.model,
-        this.options.reasoningEffort ?? (process.env.HANDOFF_REASONING_EFFORT || "low"),
+        this.options.reasoningEffort ?? (this.cliBackend === "codex-cli" ? process.env.HANDOFF_REASONING_EFFORT || undefined : undefined),
         request, this.costTracker, this.options.cliTimeoutMs);
     }
 
@@ -305,6 +315,9 @@ class HandoffLlmClient implements LlmClient {
           },
         ],
         tool_choice: { type: "tool", name: OUTPUT_TOOL_NAME },
+        ...(["low", "medium", "high"].includes(this.options.reasoningEffort ?? "") ? {
+          output_config: { effort: this.options.reasoningEffort as "low" | "medium" | "high" },
+        } : {}),
       },
       signal,
     );
@@ -388,7 +401,7 @@ export class AnthropicLlmClient extends HandoffLlmClient {
 
 export type LlmBackend = CliBackend | "anthropic";
 
-function cliOnPath(command: string, path = ""): boolean {
+export function cliOnPath(command: string, path = ""): boolean {
   return path.split(delimiter).filter(isAbsolute).some(dir => {
     const file = join(dir, command);
     try {

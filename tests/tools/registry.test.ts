@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, test, vi } from "vitest";
 import { createToolRegistry, tools } from "../../src/tools/index.js";
+import * as llm from "../../src/llm/index.js";
+import { runSource } from "../../src/runner.js";
 import { TraceStore } from "../../src/trace/index.js";
 import { HandoffCard, Profile } from "../../src/types.js";
 
@@ -34,6 +36,7 @@ beforeAll(async () => {
 afterEach(async () => {
   await cleanup?.();
   cleanup = undefined;
+  vi.restoreAllMocks();
 });
 
 afterAll(async () => {
@@ -225,3 +228,49 @@ test("an unknown consent requirement produces a review card without opening the 
     status, card: { opportunity: { eligibility: "unsure", parent_consent_required: "unknown" }, filled_fields: [] },
   });
 }, 15_000);
+
+test("serve routes all four stages to the selected clients and shares one spend cap", async () => {
+  const { profile, trace, runId } = await start("stage-models");
+  const fixture = llm.createLlmClient({ smoke: true });
+  const clients: llm.LlmClientOptions[] = [];
+  const selected: string[] = [];
+  vi.spyOn(llm, "createLlmClient").mockImplementation(options => {
+    clients.push(options!);
+    const model = options?.model ?? "unset";
+    return Object.assign(new llm.AnthropicLlmClient({ smoke: true, costTracker: options?.costTracker }), {
+      async extractOpportunity(...args: Parameters<typeof fixture.extractOpportunity>) {
+        selected.push(model);
+        return fixture.extractOpportunity(...args);
+      },
+      async mapFields(...args: Parameters<typeof fixture.mapFields>) {
+        selected.push(model);
+        return fixture.mapFields(...args);
+      },
+      async complete({ schema }: Parameters<typeof fixture.complete>[0]) {
+        selected.push(model);
+        return {
+          json: schema.parse(model === "claude-sonnet-5-5"
+            ? { eligibility: "eligible" } : { answer: profile.answer_library.ai_safety_project_summary }),
+          usage: { input_tokens: 1, output_tokens: 1 }, cost_usd: 0,
+        };
+      },
+    });
+  });
+  const registry = createToolRegistry({
+    profile, trace, sources, spendCapUsd: 0.2,
+    stages: {
+      find: { backend: "codex-cli", model: "gpt-6-luna", effort: "low" },
+      eligibility: { backend: "anthropic", model: "claude-sonnet-5-5", effort: "medium" },
+      draft: { backend: "claude-cli", model: "claude-haiku-5-5", effort: "high" },
+      fill: { backend: "codex-cli", model: "gpt-6.2-sol", effort: null },
+    },
+  });
+  expect(await runSource({ registry, runId, sourceId: sources[0].id, signal: new AbortController().signal,
+    printCard: false, log: () => {} })).toBe("handoff_ready");
+  expect(selected).toEqual(["gpt-6-luna", "claude-sonnet-5-5", "claude-haiku-5-5", "gpt-6.2-sol", "gpt-6.2-sol", "gpt-6.2-sol"]);
+  expect(clients.map(({ backend, reasoningEffort }) => [backend, reasoningEffort])).toEqual([
+    ["codex-cli", "low"], ["anthropic", "medium"], ["claude-cli", "high"], ["codex-cli", undefined],
+  ]);
+  expect(new Set(clients.map(client => client.costTracker)).size).toBe(1);
+  expect(clients[0].costTracker?.spendCapUsd).toBe(0.2);
+});
