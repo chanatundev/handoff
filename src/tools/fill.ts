@@ -22,6 +22,8 @@ interface FillOptions {
   llm: LlmClient;
   trace: TraceWriter;
   profile: Profile;
+  attachment?: string;
+  draft?: { block: string; answer: string };
   startUrl: string;
   signal?: AbortSignal;
   source?: ToolCall["source"];
@@ -52,17 +54,17 @@ function identifies(field: BrowserField, pattern: RegExp): boolean {
 }
 
 export async function fillApplication({
-  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0,
+  runId, worker, gate, llm, trace, profile, startUrl, signal, source = "runner", firstStep, stepDelayMs = 0, attachment, draft,
 }: FillOptions): Promise<FillResult> {
   const result: FillResult = {
     filled: [], blocked: [], pages: 0, finalScreenshot: null, status: "failed",
   };
   const trustedValues = new Set([
-    profile.full_name, profile.email, String(profile.age), String(profile.grade),
+    profile.full_name, profile.email, String(profile.age), profile.grade?.toString(),
     profile.school, profile.state, String(profile.is_minor), profile.parent_guardian_name,
     profile.parent_guardian_email, ...Object.values(profile.answer_library),
   ]);
-  const samplePdf = resolve("fixtures/sample-resume.pdf");
+  const uploadPath = resolve(attachment ?? "fixtures/sample-resume.pdf");
   let step = 0;
 
   const makeCall = (tool: string, input: { url: string; target?: Target; value?: string }): ToolCall => ({
@@ -123,20 +125,22 @@ export async function fillApplication({
       const fieldsBySelector = new Map(fields.map((field) => [field.selector, field]));
       const filledSelectors = new Set<string>();
       let capturedStep: number | undefined;
-      for (const { selector, value } of mappings) {
+      for (const { selector, value: proposed } of mappings) {
         const field = fieldsBySelector.get(selector);
         if (!field || filledSelectors.has(selector) || !fillableTypes.has(field.type) ||
-          identifies(field, /consent/i) || !value.trim()) continue;
+          identifies(field, /consent/i) || !proposed.trim()) continue;
 
         const upload = field.type === "file";
-        if (upload ? value !== profile.attachment_path || resolve(value) !== samplePdf : !trustedValues.has(value)) continue;
+        if (upload ? proposed !== profile.attachment_path || resolve(proposed) !== uploadPath : !trustedValues.has(proposed)) continue;
+        const abstract = identifies(field, /\babstract\b|_abstract\b/i);
+        const value = abstract && field.type === "textarea" && draft?.block === proposed ? draft.answer : proposed;
         if (field.type === "select" && !field.options?.some((option) => option.value === value)) continue;
-        if (identifies(field, /\babstract\b|_abstract\b/i) && value.trim().split(/\s+/u).length > 150) continue;
+        if (abstract && value.trim().split(/\s+/u).length > 150) continue;
 
         const call = makeCall(upload ? "upload" : "fill", { url, target: field, value });
         if (stepDelayMs) await setTimeout(stepDelayMs, undefined, { signal });
         const applied = await dispatch(call, (active) =>
-          upload ? worker.upload(selector, samplePdf, active) : worker.fill(selector, value, active));
+          upload ? worker.upload(selector, uploadPath, active) : worker.fill(selector, value, active));
         if (applied.decision.result === "DENIED") block(call, applied.decision.reason);
         if (applied.decision.rule === "step_cap" || applied.decision.rule === "spend_cap") return result;
         if (applied.decision.result === "ALLOWED") {

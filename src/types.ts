@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { jobTrigger, stages } from "./llm/stages.js";
 
 const text = z.string().min(1);
 const httpUrl = z.url({ protocol: /^https?$/ });
@@ -10,24 +11,17 @@ export const Profile = z.strictObject({
   full_name: text,
   email: z.email(),
   age: z.number().int().nonnegative(),
-  grade: z.number().int().nonnegative(),
+  grade: z.number().int().nonnegative().nullable(),
   school: text,
   state: z.string().regex(/^[A-Z]{2}$/),
   is_minor: z.boolean(),
-  parent_guardian_name: text,
-  parent_guardian_email: z.email(),
+  parent_guardian_name: text.nullable(),
+  parent_guardian_email: z.email().nullable(),
   max_fee_usd: usd,
-  allowed_domains: z.array(text).min(1),
+  allowed_domains: z.array(text),
   blocked_actions: z.array(text),
-  answer_library: z.looseObject({
-    bio_short: text,
-    ai_safety_project_summary: text,
-    why_this_program: text,
-    team_role: text,
-    github_url: httpUrl,
-    portfolio_url: httpUrl,
-  }).catchall(text),
-  // File path relative to the repository root.
+  answer_library: z.record(z.string(), z.string()),
+  // Local upload path supplied by the runner.
   attachment_path: text,
 });
 export type Profile = z.infer<typeof Profile>;
@@ -134,6 +128,7 @@ export const TraceEvent = z.discriminatedUnion("type", [
     ...traceFields,
     type: z.literal("RUN_STATUS"),
     status: RunStatus,
+    job: z.strictObject({ source: text, stages, trigger: jobTrigger, queuedAt: z.iso.datetime() }).optional(),
     card: HandoffCard.optional(),
   }),
 ]);
@@ -175,6 +170,8 @@ export interface Gate {
 }
 
 export interface TraceWriter {
+  addRunPii?(runId: string, extra: string[]): void;
+  setRunProfile?(runId: string, profile: Profile, extra: (string | null | undefined)[]): () => void;
   /** List run IDs in first-seen order. */
   listRuns(): Promise<string[]>;
 

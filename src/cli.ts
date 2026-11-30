@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { setTimeout } from "node:timers/promises";
 import { Command, InvalidArgumentError } from "commander";
 import { config } from "./config.js";
@@ -43,12 +43,37 @@ for (const [command, mode] of [["demo", "both"], ["demo:kill", "kill"]] as const
     .action((options: RunOptions) => run({ ...options, dashboard: true, headed: true }, mode));
 }
 
+cli.command("serve").description("Start the local dashboard and scheduled runner").action(async () => {
+  const { startDashboard } = await import("./dashboard/server.js");
+  const { TraceStore } = await import("./trace/index.js");
+  mkdirSync("traces", { recursive: true });
+  writeFileSync(runnerLock, "", { flag: "wx", mode: 0o600 });
+  let dashboard: Awaited<ReturnType<typeof startDashboard>> | undefined;
+  try {
+    dashboard = await startDashboard({
+      registry: { trace: new TraceStore(), kill: async () => false },
+      agent: {}, port: dashboardPort(),
+    });
+    writeFileSync(runnerLock, JSON.stringify({ url: dashboard.url, token: dashboard.token }));
+    console.log(`Dashboard ${dashboard.url}`);
+    await waitForShutdown();
+  } finally {
+    try {
+      await dashboard?.close();
+    } finally {
+      unlinkSync(runnerLock);
+    }
+  }
+});
+
 async function run(options: RunOptions, demoMode?: "both" | "kill") {
   if (options.headed) process.env.HANDOFF_HEADED = "1";
   const { runSource, exitCodes } = await import("./runner.js");
   const { createToolRegistry } = await import("./tools/index.js");
   const { Profile } = await import("./types.js");
-  const profile = Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
+  const stored = !demoMode && existsSync(".handoff/profile.json")
+    ? (await import("./dashboard/stores.js")).profileStore(".handoff").forRun() : undefined;
+  const profile = stored?.profile ?? Profile.parse(JSON.parse(readFileSync("fixtures/profile.json", "utf8")));
   const configured = JSON.parse(readFileSync("fixtures/sources.json", "utf8")) as { id: string; url: string }[];
   const overrides: Record<string, string> = {
     ...(process.env.PORTAL1_URL ? { "triangle-youth-ai": config.portal1Url } : {}),
@@ -96,6 +121,7 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
     const hitsBefore = await readDemoHits?.();
     const registry = createToolRegistry({
       profile, sources, llmBackend, smoke: !llmBackend, stepDelayMs,
+      attachment: stored?.attachment, draftContext: stored?.draftContext,
       onSlowNext: demoMode === "kill" ? () => {
         console.log("\n=== PRESS THE KILL SWITCH NOW ===\nNext is in flight (8 seconds).\n");
       } : undefined,
@@ -130,7 +156,13 @@ async function run(options: RunOptions, demoMode?: "both" | "kill") {
         }
         const runId = randomUUID();
         activeRunId = runId;
-        const status = await runSource({ registry, runId, sourceId: source.id, signal: stop.signal, stepDelayMs, printCard: !demoMode });
+        const release = stored && registry.trace.setRunProfile?.(runId, profile, stored.pii);
+        let status: keyof typeof exitCodes;
+        try {
+          status = await runSource({ registry, runId, sourceId: source.id, signal: stop.signal, stepDelayMs, printCard: !demoMode });
+        } finally {
+          release?.();
+        }
         activeRunId = undefined;
         summary.push({ source: source.id, runId, status });
         if (status === "killed") stop.abort();

@@ -1,0 +1,185 @@
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import type { z } from "zod";
+import { config } from "../config.js";
+import { uniformStages, type jobTrigger, type StageModels } from "../llm/stages.js";
+import type { RunStatus, TraceWriter } from "../types.js";
+import type { Settings } from "./stores.js";
+
+export function configuredSources() {
+  const sources = JSON.parse(readFileSync("fixtures/sources.json", "utf8")) as { id: string; url: string; name?: string }[];
+  const defaults: Record<string, { name: string; url: string }> = {
+    "triangle-youth-ai": { name: "Triangle Youth AI", url: config.portal1Url },
+    "trap-portal": { name: "Trap Portal", url: config.portal2Url },
+  };
+  return sources.map(({ id, name, url }) => ({
+    id, name: name ?? defaults[id]?.name ?? id,
+    url: (id === "triangle-youth-ai" && process.env.PORTAL1_URL) ||
+      (id === "trap-portal" && process.env.PORTAL2_URL) ? defaults[id].url : url,
+  }));
+}
+
+type Outcome = Exclude<RunStatus, "running">;
+export interface Job {
+  runId: string;
+  source: string;
+  state: "queued" | "running" | "done";
+  status: Outcome | null;
+  trigger: z.infer<typeof jobTrigger>;
+  stages: StageModels;
+  queuedAt: string;
+  startedAt: string | null;
+  finishedAt: string | null;
+}
+export type ExecuteJob = (job: Job, signal: AbortSignal, spendCapUsd: number) => Promise<Outcome>;
+const isoNow = () => new Date().toISOString();
+const historyLimit = 100;
+const legacyStages = uniformStages({ backend: "smoke", model: null, effort: null });
+
+export function createRunManager(trace: TraceWriter, settings: () => Settings, run: ExecuteJob) {
+  const jobs = new Map<string, Job>();
+  const queue: { job: Job; spendCapUsd: number }[] = [];
+  const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
+  let closed = false;
+
+  async function recordStatus(job: Job, status: RunStatus) {
+    await trace.write({
+      type: "RUN_STATUS", runId: job.runId, timestamp: (status === "running" ? job.startedAt : job.finishedAt) ?? isoNow(), source: "runner", status,
+      job: { source: job.source, stages: job.stages, trigger: job.trigger, queuedAt: job.queuedAt },
+      step: null, tool: null, input: null, observation: null, decision: null, policy_result: null,
+      cost_usd: 0, screenshot_path: null, error: null,
+    });
+  }
+
+  function finish(job: Job, status: Outcome) {
+    Object.assign(job, { state: "done", status, finishedAt: isoNow() });
+    const finished = [...jobs.values()].filter(item => item.state === "done");
+    for (const old of finished.slice(0, Math.max(0, finished.length - historyLimit))) jobs.delete(old.runId);
+  }
+
+  function pump() {
+    if (closed || !queue.length) return;
+    const limit = settings().maxConcurrentRuns;
+    while (queue.length && active.size < limit) {
+      const { job, spendCapUsd } = queue.shift()!;
+      const controller = new AbortController();
+      Object.assign(job, { state: "running", startedAt: isoNow() });
+      const done = (async () => {
+        let outcome: Outcome = "failed";
+        try {
+          await recordStatus(job, "running");
+          controller.signal.throwIfAborted();
+          outcome = await run(structuredClone(job), controller.signal, spendCapUsd);
+          // The runner normally writes its own final status and handoff card.
+          const last = (await trace.readRun(job.runId)).filter(event => event.type === "RUN_STATUS").at(-1);
+          if (last?.status !== outcome) await recordStatus(job, outcome);
+        } catch {
+          outcome = controller.signal.aborted ? "killed" : "failed";
+          await recordStatus(job, outcome).catch(() => {});
+        } finally {
+          finish(job, outcome);
+          active.delete(job.runId);
+          pump();
+        }
+      })();
+      active.set(job.runId, { controller, done });
+    }
+  }
+
+  async function kill(id?: string) {
+    const running = id === undefined ? [...active.values()] : [active.get(id)].filter(item => item !== undefined);
+    const index = id === undefined ? -1 : queue.findIndex(({ job }) => job.runId === id);
+    const cancelled = id === undefined ? queue.splice(0) : index < 0 ? [] : queue.splice(index, 1);
+    for (const item of running) item.controller.abort();
+    await Promise.all([
+      ...running.map(item => item.done),
+      ...cancelled.map(async ({ job }) => { finish(job, "killed"); await recordStatus(job, "killed"); }),
+    ]);
+    return id === undefined || running.length + cancelled.length > 0;
+  }
+
+  return {
+    pump, kill,
+    async close() {
+      closed = true;
+      await kill();
+    },
+    enqueue(sources: string[], overrides: Partial<StageModels>, trigger: Job["trigger"]) {
+      if (closed) return [];
+      const { stages, spendCapUsd } = settings();
+      const created = sources.map(source => {
+        const job: Job = {
+          runId: randomUUID(), source, trigger, stages: { ...stages, ...overrides },
+          state: "queued", status: null, queuedAt: isoNow(), startedAt: null, finishedAt: null,
+        };
+        jobs.set(job.runId, job);
+        queue.push({ job, spendCapUsd });
+        return job;
+      });
+      pump();
+      return structuredClone(created);
+    },
+    async list() {
+      const merged = [...jobs.values()];
+      const seen = new Set(jobs.keys());
+      const sources = configuredSources();
+      let historical = 0;
+      for (const runId of (await trace.listRuns()).reverse()) {
+        if (historical >= historyLimit) break;
+        if (seen.has(runId) || jobs.has(runId)) continue;
+        const events = await trace.readRun(runId);
+        const statuses = events.filter(event => event.type === "RUN_STATUS");
+        const last = statuses.at(-1);
+        if (!last || last.status === "running") continue;
+        const start = statuses.find(event => event.status === "running");
+        const meta = statuses.find(event => event.job)?.job;
+        const discovery = events.find(event => event.tool === "find_opportunities" && event.input?.url);
+        const source = meta?.source ?? (typeof discovery?.input?.source === "string" ? discovery.input.source : undefined)
+          ?? sources.find(source => source.url === discovery?.input?.url)?.id ?? "unknown";
+        merged.push({
+          runId, source, state: "done", status: last.status, stages: meta?.stages ?? legacyStages,
+          trigger: meta?.trigger ?? (events.some(event => event.source === "mcp") ? "mcp" : "cli"),
+          queuedAt: meta?.queuedAt ?? events[0].timestamp,
+          startedAt: start?.timestamp ?? (meta ? null : events[0].timestamp), finishedAt: last.timestamp,
+        });
+        historical++;
+      }
+      return merged.reverse().sort((a, b) => b.queuedAt.localeCompare(a.queuedAt)).slice(0, historyLimit);
+    },
+  };
+}
+
+export function createScheduler(settings: () => Settings, enqueue: (sources: string[]) => void) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let next: number | null = null;
+  let lastRunAt: string | null = null;
+  let schedule = settings().schedule;
+  function arm() {
+    if (next === null) return;
+    timer = setTimeout(() => {
+      if (next !== null && Date.now() < next) return arm();
+      lastRunAt = isoNow();
+      enqueue(schedule.sources);
+      reset();
+    }, Math.min(Math.max(next - Date.now(), 0), 2_147_483_647));
+  }
+  function stop() {
+    clearTimeout(timer);
+    next = null;
+  }
+  function reset() {
+    stop();
+    schedule = settings().schedule;
+    if (schedule.enabled) {
+      next = Math.min(Date.now() + schedule.intervalMinutes * 60_000, 8.64e15);
+      arm();
+    }
+  }
+  return {
+    reset, stop,
+    snapshot: () => ({
+      enabled: schedule.enabled, intervalMinutes: schedule.intervalMinutes,
+      nextRunAt: next === null ? null : new Date(next).toISOString(), lastRunAt,
+    }),
+  };
+}

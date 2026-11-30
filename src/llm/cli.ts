@@ -128,7 +128,7 @@ function decode(backend: CliBackend, stdout: string) {
 export async function completeWithCli<S extends z.ZodType>(
   backend: CliBackend,
   model: string,
-  reasoningEffort: string,
+  reasoningEffort: string | undefined,
   request: { system: string; user: string; schema: S; signal?: AbortSignal },
   tracker: CostTracker,
   timeoutMs = 90_000,
@@ -178,7 +178,7 @@ export async function completeWithCli<S extends z.ZodType>(
             "--skip-git-repo-check", "--ephemeral", "--model", model,
             "--config", 'approval_policy="never"', "--config", 'web_search="disabled"',
             "--config", "project_doc_max_bytes=0", "--config", "mcp_servers={}",
-            "--config", `model_reasoning_effort=${JSON.stringify(reasoningEffort)}`,
+            "--config", `model_reasoning_effort=${JSON.stringify(reasoningEffort ?? "low")}`,
             ...["shell_tool", "shell_snapshot", "code_mode_host", "apps", "plugins", "hooks",
               "browser_use", "in_app_browser", "computer_use", "image_generation", "view_image",
               "multi_agent", "multi_agent_v2", "goals", "skill_mcp_dependency_install"]
@@ -187,7 +187,7 @@ export async function completeWithCli<S extends z.ZodType>(
           ];
         } else {
           args = [
-            "-p", "--model", model, "--safe-mode", "--restricted", "--tools", "",
+            "-p", "--model", model, ...(reasoningEffort ? ["--effort", reasoningEffort] : []), "--safe-mode", "--restricted", "--tools", "",
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}',
             "--no-session-persistence", "--permission-mode", "manual", "--permission-prompts", "none",
             "--output-format", "json", "--json-schema", outputSchema, "--system-prompt", instructions,

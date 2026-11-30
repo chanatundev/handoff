@@ -163,13 +163,14 @@ export function checkEligibility(opportunity: Opportunity, snapshotText: string,
   if (criteria.max_age !== undefined && !criteria.conflicts.has("age range")) {
     check("max_age", hasAge ? profile.age <= criteria.max_age : undefined, "Applicant is above the maximum age.");
   }
-  const hasGrade = Number.isInteger(profile.grade) && profile.grade >= 0;
+  const grade = profile.grade;
+  const hasGrade = grade !== null && Number.isInteger(grade) && grade >= 0;
   if (criteria.grades) {
-    check("grades", hasGrade ? criteria.grades.includes(profile.grade) : undefined, "Applicant grade is outside the accepted grades.");
+    check("grades", hasGrade ? criteria.grades.includes(grade) : undefined, "Applicant grade is outside the accepted grades.");
   }
   if (criteria.school_level) {
     const [min, max] = { "high school": [9, 12], "middle school": [6, 8], "elementary school": [0, 5] }[criteria.school_level];
-    check("school_level", hasGrade ? profile.grade >= min && profile.grade <= max : undefined,
+    check("school_level", hasGrade ? grade >= min && grade <= max : undefined,
       "Applicant grade is outside the accepted school level.");
   }
   if (criteria.states) {
