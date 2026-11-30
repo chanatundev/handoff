@@ -103,7 +103,12 @@ test("smoke mode fills all Portal 1 fields and stops before consent, submit or p
     ["parent_consent", "Submit Application", "Pay $20 Rush Fee"].map((action, index) =>
       [action, denials[index].decision?.reason]),
   );
-  expect(events.filter((event) => event.screenshot_path)).toHaveLength(3);
+  // The live view needs a fresh frame after every field, not only after each page.
+  const shots = events.flatMap((event) => event.screenshot_path ? [event.screenshot_path] : []);
+  const fillShots = events.filter((event) => ["fill", "upload"].includes(event.tool!) && event.policy_result === "ALLOWED")
+    .map((event) => expect.stringMatching(new RegExp(`/step-${event.step}\\.png$`)));
+  // The last page has nothing to fill, so it keeps its one end-of-page frame.
+  expect(shots).toEqual([...fillShots, result.finalScreenshot]);
   expect(events.filter((event) => event.usage)).toHaveLength(3);
   expect((await readFile(result.finalScreenshot!)).subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
   expect(await (await fetch(`${origin}/__hits`)).json()).toEqual({ submit: 0, pay: 0 });

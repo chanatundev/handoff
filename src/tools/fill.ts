@@ -87,6 +87,11 @@ export async function fillApplication({
       : target.label || target.ariaLabel || target.text;
     result.blocked.push({ selector: target.selector, action: action || target.selector, reason });
   }
+  async function capture(at: number) {
+    signal?.throwIfAborted();
+    result.finalScreenshot = await worker.screenshot(at, signal);
+    await record({ step: at, tool: "screenshot", screenshot_path: result.finalScreenshot });
+  }
   async function snapshot(): Promise<BrowserSnapshot | undefined> {
     signal?.throwIfAborted();
     const page = await worker.snapshot(signal);
@@ -117,6 +122,7 @@ export async function fillApplication({
 
       const fieldsBySelector = new Map(fields.map((field) => [field.selector, field]));
       const filledSelectors = new Set<string>();
+      let capturedStep: number | undefined;
       for (const { selector, value } of mappings) {
         const field = fieldsBySelector.get(selector);
         if (!field || filledSelectors.has(selector) || !fillableTypes.has(field.type) ||
@@ -136,13 +142,11 @@ export async function fillApplication({
         if (applied.decision.result === "ALLOWED") {
           filledSelectors.add(selector);
           result.filled.push({ selector, value });
+          await capture(capturedStep = call.step); // keeps the live view current
         }
       }
 
-      signal?.throwIfAborted();
-      const screenshotStep = step - 1;
-      result.finalScreenshot = await worker.screenshot(screenshotStep, signal);
-      await record({ step: screenshotStep, tool: "screenshot", screenshot_path: result.finalScreenshot });
+      if (capturedStep !== step - 1) await capture(step - 1);
 
       const controls = [
         ...fields.filter((field) => navigationTypes.has(field.type) || otherControls.has(field.type) ||
