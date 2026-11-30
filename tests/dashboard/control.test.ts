@@ -51,6 +51,15 @@ test("requires the page token and rejects another origin", async () => {
   await http.post("/api/kill").set("X-Handoff-Token", token).set("Origin", url).send({}).expect(204);
 });
 
+test("accepts localhost as well as 127.0.0.1 and rejects other Host headers", async () => {
+  const { http, token, url } = await setup();
+  const local = url.replace("127.0.0.1", "localhost");
+  await http.get("/api/settings").set("Host", new URL(local).host).expect(200);
+  await http.post("/api/kill").set("Host", new URL(local).host).set("X-Handoff-Token", token)
+    .set("Origin", local).send({}).expect(204);
+  await http.get("/api/settings").set("Host", "evil.example:80").expect(403);
+});
+
 test("queues above the concurrency cap and kills one run or the entire queue", async () => {
   const { http, token, run } = await setup();
   const settings = (await http.get("/api/settings").expect(200)).body;

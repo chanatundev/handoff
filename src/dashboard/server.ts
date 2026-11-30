@@ -31,13 +31,16 @@ export async function startDashboard(opts: {
   let url: string;
   if (agent) {
     app.use((req, res, next) => {
-      if (req.get("Host") !== new URL(url).host) return res.status(403).json({ error: "forbidden" });
+      // DNS-rebinding guard: only loopback names on our own port.
+      const { port: ownPort } = new URL(url);
+      const allowedHosts = [`127.0.0.1:${ownPort}`, `localhost:${ownPort}`];
+      if (!allowedHosts.includes(req.get("Host") ?? "")) return res.status(403).json({ error: "forbidden" });
       res.set("Cache-Control", "no-store");
       if (["POST", "PUT", "DELETE", "PATCH"].includes(req.method)) {
         const origin = req.get("Origin");
         const cliKill = req.method === "POST" && req.path === "/api/kill" && origin === undefined &&
           req.get("X-Handoff-Control") === agent.token;
-        if ((origin !== undefined && origin !== url) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
+        if ((origin !== undefined && !allowedHosts.some(h => origin === `http://${h}`)) || (!cliKill && req.get("X-Handoff-Token") !== agent.token)) {
           return res.status(403).json({ error: "forbidden" });
         }
       }
