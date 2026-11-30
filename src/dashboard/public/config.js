@@ -162,7 +162,7 @@ export const autoSubmitOn = () => config.settings?.autoSubmit !== false;
 export const SOURCE_KIND = { mock: 'Demo', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', url: 'Job URL' };
 
 export function kindChip(kind) {
-  const node = el('span', { className: 'kind', textContent: SOURCE_KIND[kind] ?? sentence(kind ?? 'Source') });
+  const node = el('span', { className: 'src-kind', textContent: SOURCE_KIND[kind] ?? sentence(kind ?? 'Source') });
   node.dataset.kind = kind ?? '';
   return node;
 }

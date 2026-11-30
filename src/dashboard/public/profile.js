@@ -1,7 +1,7 @@
 // Profile: what Handoff fills applications with. Basics, education, experience, links and
 // limits save together with the save bar; documents and answers save the moment they change.
 import {
-  api, el, icon, ICONS, announce, bytes, cloneJson, confirmDialog, field, pageState, problem, saveBar,
+  api, el, icon, ICONS, announce, bytes, cloneJson, confirmDialog, field, modal, pageState, problem, saveBar,
   sentence, uid, tocLayout,
 } from './ui.js';
 import { config, loadConfig, autoSubmitOn } from './config.js';
@@ -420,7 +420,29 @@ function confirmButton(label, aria, onConfirm) {
 /* ---------- documents ---------- */
 
 const isPdf = (d) => /pdf/i.test(d.mime ?? '') || /\.pdf$/i.test(d.filename ?? '');
-const previewable = (d) => isPdf(d) || /^image\//i.test(d.mime ?? '');
+const isImage = (d) => /^image\/(png|jpe?g)$/i.test(d.mime ?? '') || /\.(png|jpe?g)$/i.test(d.filename ?? '');
+const previewable = (d) => isPdf(d) || isImage(d);
+
+/** In-app preview: PDF in a frame, PNG/JPG as an image. Esc closes (native <dialog>). */
+function previewDocument(d, trigger) {
+  const href = `/api/profile/documents/${encodeURIComponent(d.id)}`;
+  const src = `${href}?inline=1`;
+  const m = modal({ title: d.filename, lead: [KINDS[d.kind] ?? sentence(d.kind), bytes(d.size)].filter(Boolean).join(' · '), className: 'dialog-preview' });
+  const view = isPdf(d)
+    ? el('iframe', { className: 'preview-frame', src, title: `Preview of ${d.filename}` })
+    : el('img', { className: 'preview-img', src, alt: `Preview of ${d.filename}` });
+  view.addEventListener('error', () => view.replaceWith(el('p', { className: 'preview-fail', textContent: 'This file can’t be previewed here. Download it instead.' })));
+  m.body.append(el('div', { className: 'preview' }, view));
+  const close = el('button', { type: 'button', className: 'btn', textContent: 'Close' });
+  close.onclick = () => m.close();
+  m.foot.append(
+    el('a', { className: 'link', href: src, target: '_blank', rel: 'noopener', textContent: 'Open in a new tab' }),
+    el('span', { className: 'push' }), close,
+    el('a', { className: 'btn btn-primary', href, download: d.filename, textContent: 'Download' }));
+  m.dialog.addEventListener('close', () => trigger?.focus());
+  m.open();
+  close.focus();
+}
 const extOf = (d) => (String(d.filename ?? '').match(/\.(\w+)$/)?.[1] ?? 'file').slice(0, 4).toUpperCase();
 
 function documentsPanel() {
@@ -478,9 +500,8 @@ function documentsPanel() {
 function docItem(d, render, status) {
   const when = d.uploadedAt ? new Date(d.uploadedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
   const href = `/api/profile/documents/${encodeURIComponent(d.id)}`;
-  const preview = previewable(d) && el('a', {
-    className: 'btn btn-sm', href: `${href}?inline=1`, target: '_blank', rel: 'noopener', textContent: 'Preview', ariaLabel: `Preview ${d.filename} in a new tab`,
-  });
+  const preview = previewable(d) && el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Preview', ariaLabel: `Preview ${d.filename}` });
+  if (preview) preview.onclick = () => previewDocument(d, preview);
   const download = el('a', { className: 'btn btn-sm', href, download: d.filename, textContent: 'Download', ariaLabel: `Download ${d.filename}` });
   const remove = confirmButton('Delete', `Delete ${d.filename}`, async () => {
     remove.disabled = true;
@@ -498,10 +519,14 @@ function docItem(d, render, status) {
   tag.dataset.tone = d.kind === 'cv' ? 'you' : '';
   const ico = el('span', { className: 'file-ico', ariaHidden: 'true' }, icon(ICONS.file, 22), el('span', { textContent: extOf(d) }));
   ico.dataset.type = isPdf(d) ? 'pdf' : '';
+  // The icon and name open the preview too (they are one button, so one tab stop).
+  const name = previewable(d)
+    ? el('button', { type: 'button', className: 'doc-open', ariaLabel: `Preview ${d.filename}` }, ico, el('span', { className: 'doc-name', textContent: d.filename }))
+    : el('span', { className: 'doc-open' }, ico, el('span', { className: 'doc-name', textContent: d.filename }));
+  if (previewable(d)) name.onclick = () => previewDocument(d, name);
   return el('li', { className: 'item doc' },
-    ico,
     el('div', { className: 'item-main' },
-      el('b', {}, el('span', { className: 'doc-name', textContent: d.filename }), tag),
+      el('b', {}, name, tag),
       el('small', { textContent: [bytes(d.size), when && `added ${when}`].filter(Boolean).join(' · ') })),
     el('div', { className: 'item-actions' }, preview || null, download, remove));
 }

@@ -164,7 +164,9 @@ export function answersPanel() {
     status.textContent = data.state === 'ready' || data.state === 'legacy'
       ? (shown.length === entries.length ? `${entries.length} answer${entries.length === 1 ? '' : 's'}` : `Showing ${shown.length} of ${entries.length}`)
       : '';
-    // Desktop never shows an empty editor while there is something to show.
+    // Desktop never shows an empty editor, or one for an answer the filters hide, while there is something to show.
+    const hidden = ui.selected !== null && ui.selected !== 'new' && !shown.some((e) => e.id === ui.selected);
+    if (hidden && !editor?.dirty()) ui.selected = null;
     if (!narrow() && ui.selected === null && shown.length) {
       ui.selected = list.querySelector('.ans-item')?.dataset.id ?? null;
       list.querySelector('.ans-item')?.setAttribute('aria-current', 'true');
@@ -294,7 +296,7 @@ function answerEditor(entry, { readOnly, close, saved, deleted }) {
   opportunity.setAttribute('list', listId);
   const tags = el('input', { className: 'input', type: 'text', value: start.tags, placeholder: 'internship, python', disabled: readOnly });
   const count = el('span', { className: 'ans-count' });
-  const countText = () => { count.textContent = `${words(answer.value)} words · ${answer.value.length} characters`; };
+  const countText = () => { const n = words(answer.value); count.textContent = `${n} word${n === 1 ? '' : 's'} · ${answer.value.length} characters`; };
   countText();
 
   const fq = field('Question', question, { hint: 'The question as the application asks it.' });
