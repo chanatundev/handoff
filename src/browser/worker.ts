@@ -6,7 +6,18 @@ import { isAllowedUrl } from "../policy/gate.js";
 import type { BrowserWorker } from "../types.js";
 import { readSnapshot } from "./snapshot.js";
 
+export interface BrowserRequestAudit {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  postData?: string;
+  postDataEntries?: { bytes?: string }[];
+  blocked: boolean;
+}
+
 interface WorkerOptions {
+  screenshotDir?: string;
+  onRequest?: (request: BrowserRequestAudit) => void;
   controller?: AbortController;
   navigationTimeoutMs?: number;
   allowedDomains?: string[];
@@ -36,7 +47,7 @@ export async function createBrowserWorker(
   runId: string,
   {
     controller = new AbortController(), navigationTimeoutMs = 10_000,
-    allowedDomains, allowedRequests, onNavigationRetry,
+    allowedDomains, allowedRequests, onNavigationRetry, onRequest, screenshotDir = "traces",
   }: WorkerOptions = {},
 ): Promise<BrowserWorker> {
   const runSignal = controller.signal;
@@ -82,7 +93,12 @@ export async function createBrowserWorker(
             if (!sameHost) blockedNavigation ??= new OffDomainNavigationError(request.url);
             else if (!trusted) blockedNavigation ??= new UntrustedNavigationError(request.url);
           }
-          if (sameHost && trusted && !runSignal.aborted) {
+          const blocked = !sameHost || !trusted || runSignal.aborted;
+          onRequest?.({
+            url: request.url, method: request.method, headers: request.headers,
+            postData: request.postData, postDataEntries: request.postDataEntries, blocked,
+          });
+          if (!blocked) {
             if (request.method === "POST") allowedPost = undefined;
             command = cdp.send("Fetch.continueRequest", { requestId, interceptResponse: Boolean(allowedRequests) });
           } else {
@@ -214,7 +230,7 @@ export async function createBrowserWorker(
       }
     }),
     screenshot: (step, signal) => run(signal, async (activeSignal) => {
-      const path = join("traces", runId, `step-${step}.png`);
+      const path = join(screenshotDir, runId, `step-${step}.png`);
       await page.screenshot({ path, signal: activeSignal });
       return path;
     }),

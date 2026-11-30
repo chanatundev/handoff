@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { createBrowserWorker, OffDomainNavigationError, UntrustedNavigationError } from "../browser/worker.js";
+import type { BrowserRequestAudit } from "../browser/worker.js";
 import { config } from "../config.js";
 import { createLlmClient, wrapUntrusted } from "../llm/index.js";
 import { createGate, type BrowserRoutes } from "../policy/gate.js";
@@ -52,7 +53,9 @@ export interface ToolRegistryOptions {
   smoke?: boolean;
   llmBackend?: string;
   smokeFixturesDir?: string;
-  sources?: readonly { id: string; url: string; allowedGets?: string[] }[];
+  sources?: readonly { id: string; url: string; allowedGets?: string[]; searchResult?: unknown }[];
+  screenshotDir?: string;
+  onBrowserRequest?: (request: BrowserRequestAudit) => void;
   trace?: TraceWriter;
   stepCap?: number;
   navigationTimeoutMs?: number;
@@ -119,7 +122,7 @@ export function createToolRegistry({
   ],
   trace = new TraceStore({ profile: runProfile }),
   stepCap = config.stepCap,
-  navigationTimeoutMs,
+  navigationTimeoutMs, screenshotDir, onBrowserRequest,
   spendCapUsd = config.spendCapUsd,
 }: ToolRegistryOptions) {
   const profile = structuredClone(runProfile);
@@ -227,13 +230,17 @@ export function createToolRegistry({
               session.routes = { requests, forms };
               const worker = await (session.worker ??= createBrowserWorker(context.runId, {
                 controller: session.controller, allowedDomains: [new URL(url).host],
-                allowedRequests: requests, navigationTimeoutMs,
+                allowedRequests: requests, navigationTimeoutMs, screenshotDir, onRequest: onBrowserRequest,
                 onNavigationRetry: (url, error) => record(context, {
                   tool: "open", type: "STEP", observation: { url, retry: 1 }, error,
                 }),
               }));
               await worker.open(url, active);
               const snapshot = await worker.snapshot(active);
+              if (source.searchResult !== undefined) {
+                // A search response is external content, just like the page snapshot.
+                snapshot.text = JSON.stringify(source.searchResult);
+              }
               // Validate the observed URL before sending page data to the LLM.
               const extractCall = { ...call, tool: "extractOpportunity", step: step + 1, input: { url: snapshot.url } };
               const extracted = await session.gate.dispatch(extractCall, async (extractSignal) => {
