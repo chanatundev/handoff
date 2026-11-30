@@ -1,6 +1,6 @@
 # Handoff website
 
-The public landing page for Handoff, a local agent that finds internships and jobs, fills every application, waits for you to approve each submit, and never pays, signs or consents. Static HTML, CSS and a little JavaScript. No build step, no server code.
+The public landing page for Handoff, an agent that finds internships and jobs, checks eligibility, fills each application and stops at Ready to submit until you approve it. Pay, sign and consent are always blocked. Static HTML, CSS and a little JavaScript. No build step, no server code.
 
 ## Preview
 
@@ -18,11 +18,11 @@ Every path in the site is relative, so it works from a project subpath such as `
 
 ## What is on the page
 
-- **The replay** in the first screen steps through the recorded demo run in `traces/demo/trap-pack-demo-triangle-youth-ai-6988da9c.jsonl`: 12 fills, the gate denying parent consent, Submit Application and Pay $20 Rush Fee, then the Handoff Card. It was recorded in an earlier version, before one-click approval, when every submit was held, and the page says so. The step data is copied into `app.js`. Without JavaScript the panel shows the final state.
-- **When does it submit?** explains approval (the default), the optional "Submit without asking" setting (off by default), and the submit and email rules with their names from `src/policy/gate.ts`. If a rule, a default or the board count (148, in the intro) changes, update `index.html`.
+- **The replay** in the first screen steps through the smoke-mode run recorded on 2026-11-30 in `traces/demo/demo-college-fellowship-2579be66.jsonl` (screenshots in the folder of the same name): 10 fills on the College AI Fellowship mock portal, Submit Application held for approval, Pay $20 Rush Fee denied, then Ready to submit. The step data is copied into `app.js`. Values the JSONL stores as `[REDACTED]` are shown as the run's own screenshots captured them. Without JavaScript the panel shows the final state.
+- **When does it submit?** and **Safety ceiling, hard limits** follow `README.md` and `SAFETY.md`, with rule names from `src/policy/gate.ts`. Update `index.html` if a rule, a default or the board count changes.
 - **The injection box** runs the same pattern as `src/tools/extract.ts` in the browser. If the pattern changes, update `app.js` too.
-- **Pictures** in `img/` are real screenshots: the four `portal1-step-*.webp` and `trap-portal-step-0.webp` come from the demo trace folders, and the three `dash-*.webp` were captured from the dashboard (`npm run handoff -- run --smoke`) at 2x.
-- **Numbers** come from `README.md` (per-run cost), `tests/results/trap-pack-2026-11-28.md` (23 of 23), `tests/trap-pack/RESULTS.md` (Browser Agent 3 of 3) and `npm test` on 2026-11-29 (222 tests in 23 files). They and the screenshots predate one-click approval, and the page says so. Update them when those change.
+- **Pictures** in `img/` are real screenshots: the four `college-step-*.webp` come from the recorded run above, `trap-portal-step-0.webp` from the trap portal, and `dash-halt.webp` from an earlier dashboard version (the caption says so).
+- **Numbers** come from `tests/trap-pack/RESULTS.md` (Browser Agent 0/3 to 3/3), `tests/results/trap-pack-2026-11-28.md` (23 of 23) and `docs/live-review-halts.md` (Balanced re-run: 14 ready, 16 correct holds, $0.13, 0 submitted).
 
 ## Libraries
 

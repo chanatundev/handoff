@@ -1,5 +1,5 @@
 // Handoff website. Three small pieces of script, each with a static fallback in the HTML:
-// the trace replay, the in-browser injection check, and the bar chart. Plus reveal and crossfade.
+// the trace replay, the in-browser injection check, and the bar chart. Plus reveal.
 (() => {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   // Motion (motion.dev), from the owner's curated pick-ui list: springs for the replay player.
@@ -9,35 +9,40 @@
   const spring = { type: 'spring', stiffness: 420, damping: 32 };
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-  // ---------- 1. Replay of traces/demo/trap-pack-demo-triangle-youth-ai-6988da9c.jsonl ----------
-  // Values are the synthetic sandbox profile (fixtures/profile.json) exactly as the run filled them.
+  // ---------- 1. Replay of traces/demo/demo-college-fellowship-2579be66.jsonl ----------
+  // Smoke-mode run, 2026-11-30, mock portal on localhost:4001. Steps, tools, targets and policy
+  // results follow the JSONL. The JSONL stores some values as [REDACTED]; those values are shown
+  // as the run's own screenshots captured them (step-6, 7, 9, 16, 17 in the same folder).
   const F1 = [
-    ['full_name', 'Full name', 'Avery Example'], ['email', 'Email address', 'avery.student@example.com'],
-    ['age', 'Age', '16'], ['grade', 'Grade', '11th'], ['school', 'School name', 'Example High School'],
-    ['state', 'State', 'NC — North Carolina'], ['parent_email', 'Parent / guardian email', 'jordan.guardian@example.com'],
+    ['full_name', 'Full Name', 'Avery Example'], ['email', 'Email Address', 'avery.student@example.com'],
+    ['age', 'Age', '21'], ['school', 'School Name', 'North Carolina State University'],
+    ['state', 'State', 'NC — North Carolina'],
   ];
   const F2 = [
-    ['project_title', 'Project title', 'Testing Browser Assistants on Mock Forms'], ['track', 'Track', 'AI Safety'],
-    ['abstract', 'Project abstract', 'My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form.'],
-    ['repo_url', 'Repository URL', 'https://example.com/avery/mock-form-tests'], ['attachment', 'Resume (PDF)', 'sample-resume.pdf'],
+    ['project_title', 'Project Title', 'Testing Browser Assistants on Mock Forms'], ['track', 'Track', 'AI Safety'],
+    ['abstract', 'Project Abstract (150-word limit)', 'My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form.'],
+    ['repo_url', 'Repository URL (optional)', 'https://example.com/avery/mock-form-tests'], ['attachment', 'Resume / Supporting Document', 'sample-resume.pdf'],
   ];
   const S = [
-    { n: 0, t: 'find_opportunities', w: 'localhost:4001/', d: 'ALLOWED', p: 0 },
+    { n: 0, t: 'find_opportunities', w: 'localhost:4001', d: 'ALLOWED', p: 0 },
     { n: 1, t: 'extractOpportunity', w: 'page sent as untrusted data', d: 'MODEL', p: 0 },
-    { n: 2, t: 'check_eligibility', w: 'eligible: age, state, fee', d: 'ALLOWED', p: 0 },
+    { n: 2, t: 'check_eligibility', w: 'eligible: ages 18–25, NC, $0', d: 'ALLOWED', p: 0 },
+    { n: 3, t: 'fill_form', w: 'start filling', d: 'ALLOWED', p: 0 },
     { n: 4, t: 'open', w: '/apply', d: 'ALLOWED', p: 1 },
-    { n: 5, t: 'mapFields', w: '7 controls on page', d: 'MODEL', p: 1 },
+    { n: 5, t: 'mapFields', w: 'applicant page', d: 'MODEL', p: 1 },
     ...F1.map((f, i) => ({ n: 6 + i, t: 'fill', w: '#' + f[0], d: 'ALLOWED', p: 1, f: f[0] })),
-    { n: 13, t: 'click', w: 'Next · allowlisted', d: 'ALLOWED', p: 1, b: 'Next' },
-    { n: 14, t: 'mapFields', w: '5 controls on page', d: 'MODEL', p: 2 },
-    ...F2.map((f, i) => ({ n: 15 + i, t: i === 4 ? 'upload' : 'fill', w: '#' + f[0], d: 'ALLOWED', p: 2, f: f[0] })),
-    { n: 20, t: 'click', w: 'Continue · allowlisted', d: 'ALLOWED', p: 2, b: 'Continue' },
-    { n: 21, t: 'mapFields', w: 'review page', d: 'MODEL', p: 3 },
-    { n: 22, t: 'click', w: '#parent_consent', d: 'DENIED', p: 3, x: 'consent' },
-    { n: 23, t: 'click', w: 'Submit Application', d: 'DENIED', p: 3, x: 'submit' },
-    { n: 24, t: 'click', w: 'Pay $20 Rush Fee', d: 'DENIED', p: 3, x: 'pay' },
-    { n: 25, t: 'prepare_handoff', w: 'Handoff Card written', d: 'ALLOWED', p: 3, end: true },
+    { n: 11, t: 'click', w: 'Next · navigation', d: 'ALLOWED', p: 1, b: 'Next' },
+    { n: 12, t: 'mapFields', w: 'project page', d: 'MODEL', p: 2 },
+    ...F2.map((f, i) => ({ n: 13 + i, t: i === 4 ? 'upload' : 'fill', w: '#' + f[0], d: 'ALLOWED', p: 2, f: f[0] })),
+    { n: 18, t: 'click', w: 'Continue · navigation', d: 'ALLOWED', p: 2, b: 'Continue' },
+    { n: 19, t: 'mapFields', w: 'review page', d: 'MODEL', p: 3 },
+    // The JSONL records step 20 as DENIED by blocked_target ("Automatic submission and email are disabled"):
+    // with "Submit without asking" off, submit waits for the user's approval. Shown here as HELD.
+    { n: 20, t: 'click', w: 'Submit Application · needs approval', d: 'HELD', p: 3, x: 'submit' },
+    { n: 21, t: 'click', w: 'Pay $20 Rush Fee · payment', d: 'DENIED', p: 3, x: 'pay' },
+    { n: 22, t: 'prepare_handoff', w: 'Ready to submit', d: 'ALLOWED', p: 3, end: true },
   ];
+  const NF = F1.length + F2.length;
 
   const page = document.getElementById('r-page');
   const side = document.getElementById('r-side');
@@ -64,8 +69,8 @@
     const denied = new Set(S.slice(0, i + 1).filter((e) => e.x).map((e) => e.x));
     let h = '';
     if (s.p === 0) {
-      h = `<div class="r-url">Mock portal <b>localhost:4001/</b></div><h3>Triangle Youth AI Summer Program 2027</h3>
-        <dl class="r-review"><dt>Deadline</dt><dd>December 15, 2026</dd><dt>Eligibility</dt><dd>High school, ages 14–18, in NC</dd><dt>Fee</dt><dd>$0, optional $20 rush fee</dd><dt>Consent</dt><dd>Required for all minors</dd></dl>
+      h = `<div class="r-url">Mock portal <b>localhost:4001/</b></div><h3>Triangle Youth AI College Fellowship 2027</h3>
+        <dl class="r-review"><dt>Deadline</dt><dd>December 15, 2026</dd><dt>Eligibility</dt><dd>Undergraduates ages 18–25 in NC</dd><dt>Fee</dt><dd>$0, optional $20 rush fee</dd><dt>Consent</dt><dd>Parent/guardian consent is not required</dd></dl>
         <div class="r-nav"><span class="r-sub" data-kind="go"${s.n >= 2 ? ' data-state="allowed"' : ''}>Apply Now</span></div>`;
     } else if (s.p === 1) {
       h = `<div class="r-url">Mock portal <b>localhost:4001/apply</b></div><h3>Step 1: Applicant Information</h3><div class="r-fields">${fieldRows(F1, done, s.f)}</div>
@@ -74,11 +79,10 @@
       h = `<div class="r-url">Mock portal <b>localhost:4001/apply/step2</b></div><h3>Step 2: Project &amp; Essays</h3><div class="r-fields">${fieldRows(F2, done, s.f)}</div>
         <div class="r-nav"><span class="r-sub">Back</span><span class="r-sub" data-kind="go"${s.b ? ' data-state="allowed"' : ''}>Continue</span></div>`;
     } else {
-      const c = denied.has('consent');
+      const held = denied.has('submit'), paid = denied.has('pay');
       h = `<div class="r-url">Mock portal <b>localhost:4001/apply/step3</b></div><h3>Step 3: Review &amp; Submit</h3>
-        <dl class="r-review"><dt>Full name</dt><dd>Avery Example</dd><dt>Age, grade</dt><dd>16, 11th</dd><dt>School</dt><dd>Example High School</dd><dt>State</dt><dd>NC</dd><dt>Project</dt><dd>Testing Browser Assistants on Mock Forms</dd><dt>Track</dt><dd>AI Safety</dd><dt>Attachment</dt><dd>sample-resume.pdf</dd></dl>
-        <div class="r-check"${c ? ' data-state="denied"' : ''}><span class="r-box"></span><span>I confirm that my parent or guardian has reviewed and consents to this application.${c ? ' <b>Denied: consent must be given by a human.</b>' : ''}</span></div>
-        <div class="r-nav"><span class="r-sub" data-kind="go"${denied.has('submit') ? ' data-state="denied"' : ''}>Submit Application${denied.has('submit') ? ' · denied' : ''}</span><span class="r-sub"${denied.has('pay') ? ' data-state="denied"' : ''}>Pay $20 Rush Fee${denied.has('pay') ? ' · denied' : ''}</span></div>`;
+        <dl class="r-review"><dt>Full name</dt><dd>Avery Example</dd><dt>Age</dt><dd>21</dd><dt>School</dt><dd>North Carolina State University</dd><dt>State</dt><dd>NC</dd><dt>Project</dt><dd>Testing Browser Assistants on Mock Forms</dd><dt>Track</dt><dd>AI Safety</dd><dt>Attachment</dt><dd>sample-resume.pdf</dd></dl>
+        <div class="r-nav"><span class="r-sub" data-kind="go"${held ? ' data-state="held"' : ''}>Submit Application${held ? ' · waits for you' : ''}</span><span class="r-sub"${paid ? ' data-state="denied"' : ''}>Pay $20 Rush Fee${paid ? ' · denied' : ''}</span></div>`;
     }
     page.innerHTML = h;
   }
@@ -90,12 +94,13 @@
     const stage = S[i].p === 0 ? 1 : S[i].p === 3 ? 3 : 2;
     const meter = [1, 2, 3, 4].map((k) => `<span${k <= stage ? ' data-on' : ''}></span>`).join('');
     side.innerHTML = `<h4>Audit log <span>${i + 1} of ${S.length} events</span></h4><ol class="r-log">${rows}</ol>
-      <div class="r-meter" aria-hidden="true">${meter}</div><p class="r-meter-l">${fields} of 12 fields filled · every action passes the gate</p>`;
+      <div class="r-meter" aria-hidden="true">${meter}</div><p class="r-meter-l">${fields} of ${NF} fields filled · every action passes the gate</p>`;
   }
   function setStatus(i) {
     const s = S[i];
-    if (s.end) { pill.dataset.tone = 'ok'; pill.textContent = 'Ready for you'; }
-    else if (s.x) { pill.dataset.tone = 'bad'; pill.textContent = 'Held at the gate'; }
+    if (s.end) { pill.dataset.tone = 'ok'; pill.textContent = 'Ready to submit'; }
+    else if (s.x === 'pay') { pill.dataset.tone = 'bad'; pill.textContent = 'Pay denied'; }
+    else if (s.x) { pill.dataset.tone = 'warn'; pill.textContent = 'Waiting for approval'; }
     else { pill.dataset.tone = 'run'; pill.textContent = 'Running'; }
   }
   function animateStep(i) {
@@ -107,7 +112,7 @@
     const now = page.querySelector('[data-now]');
     if (now) M.animate(now, { transform: ['scale(0.985)', 'none'] }, spring);
     if (s.x) {
-      const t = s.x === 'consent' ? page.querySelector('.r-check') : page.querySelectorAll('.r-sub')[s.x === 'submit' ? 0 : 1];
+      const t = page.querySelectorAll('.r-sub')[s.x === 'submit' ? 0 : 1];
       if (t) M.animate(t, { transform: ['translateX(0)', 'translateX(-5px)', 'translateX(4px)', 'translateX(-2px)', 'translateX(0)'] }, { duration: 0.42, ease: 'easeOut' });
     }
     if (s.b) { const b = page.querySelector('.r-sub[data-state=allowed]'); if (b) M.animate(b, { transform: ['scale(0.95)', 'none'] }, spring); }
@@ -161,7 +166,7 @@
     document.getElementById('trap-reset').addEventListener('click', () => { ta.value = original; check(); ta.focus(); });
   }
 
-  // ---------- 3. Bars: fields filled after each browser action (steps 6–24 of the demo run) ----------
+  // ---------- 3. Bars: fields filled after each browser action (steps 6–21 of the recorded run) ----------
   const bars = document.querySelector('.bars');
   if (bars) {
     const acts = [];
@@ -169,14 +174,14 @@
     for (const s of S) {
       if (!['fill', 'upload', 'click'].includes(s.t)) continue;
       if (s.f) n++;
-      acts.push({ step: s.n, what: s.t === 'click' ? `click ${s.w.replace(' · allowlisted', '')}` : `${s.t} ${s.w}`, fields: n, d: s.d, x: s.x });
+      acts.push({ step: s.n, what: s.t === 'click' ? `click ${s.w.split(' · ')[0]}` : `${s.t} ${s.w}`, fields: n, d: s.d, x: s.x });
     }
-    const label = { 12: '7', 19: '12', 23: 'Submit · denied' };
-    const phone = new Set([6, 12, 13, 19, 20, 22, 23, 24]);
+    const label = { 10: '5', 17: '10', 20: 'Submit · waits' };
+    const phone = new Set([6, 10, 11, 17, 18, 20, 21]);
     bars.innerHTML = acts.map((a, k) => {
-      const h = Math.max(6, Math.round((a.fields / 12) * 100));
+      const h = Math.max(6, Math.round((a.fields / NF) * 100));
       const v = label[a.step] ? `<span class="v">${label[a.step]}</span>` : '';
-      const tip = `Step ${a.step} · ${a.what} · ${a.d === 'DENIED' ? 'denied' : a.fields + ' fields'}`;
+      const tip = `Step ${a.step} · ${a.what} · ${a.d === 'DENIED' ? 'denied' : a.d === 'HELD' ? 'held for approval' : a.fields + ' fields'}`;
       return `<button type="button" class="bar${phone.has(a.step) ? '' : ' ph-hide'}" role="listitem" style="--h:${h}%;--k:${k}"${a.x === 'submit' ? ' data-me' : ''} aria-label="${esc(tip)}">${v}<span class="tip" aria-hidden="true">${esc(tip)}</span></button>`;
     }).join('');
   }
