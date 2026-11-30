@@ -269,3 +269,48 @@ final submit. It ends `submitted` (card records the confirmation page) or
 `submittedBy: <submit runId>` once submitted, so lists show it as Submitted.
 
 `Job.trigger` adds `"approval"`. `GET /api/jobs` rows include `approvalOf`.
+
+---
+
+# v6 additions (full-profile extraction)
+
+`Profile.skills` is a `string[]` and defaults to `[]` for existing profiles.
+Experience and education dates can now use `YYYY-MM` or `YYYY`, or an empty
+string when the source omits the date. A `null` end still means current.
+
+| Method | Path | Body | Response |
+| --- | --- | --- | --- |
+| POST | `/api/profile/experiences/extract` | `{ documentId?: string; text?: string; linkedinUrl?: string; scope?: "experiences" \| "profile" }` | 202 `{ taskId: string }` |
+| GET | `/api/profile/experiences/extract/:taskId` | – | Existing task states. A completed profile task adds `profile: ExtractedProfile` and `answers: StarterAnswer[]`. |
+| POST | `/api/profile/apply-extraction` | `{ profile: ExtractedProfile; answers: StarterAnswer[] }` | 200 updated `Profile` |
+
+```ts
+type ExtractedProfile = Partial<Pick<Profile,
+  "full_name" | "email" | "phone" | "location" | "education" |
+  "experiences" | "skills" | "is_sample"
+>> & { links?: Partial<Profile["links"]> };
+
+type StarterAnswer = Pick<AnswerEntry, "question" | "answer" | "tags"> & {
+  category: "about_me" | "experience" | "skills";
+  opportunity: null;
+  source: "ai";
+};
+```
+
+The default scope is `"profile"`. It uses the draft stage model to read a
+PDF (including a LinkedIn export), DOCX, or pasted text. It leaves unsupported
+facts empty and proposes four to six grounded starter answers when the source
+has enough detail. Sparse sources can return fewer or none. A completed task
+still exposes the top-level `experiences` and `education` arrays for older
+clients. Explicit `"experiences"` returns just those arrays, as in v4.
+
+Extraction produces a draft. Send the selected fields and answers to
+`/api/profile/apply-extraction` after review. Non-empty contact fields, links
+and skill lists replace their saved values. Experience and education entries
+are appended when a matching entry is absent. Reviewed answers are appended
+with server-assigned IDs, timestamps and a zero use count. Retrying the same
+review does not add duplicates.
+
+The server identifies the bundled sample CV by SHA-256, including renamed
+copies, and sets `profile.is_sample: true` in the draft. Preserve this flag in
+the reviewed payload so saving it preserves the sample submission guard.

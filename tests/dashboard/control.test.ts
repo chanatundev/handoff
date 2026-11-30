@@ -276,7 +276,7 @@ test("extracts from the sample PDF using the draft model and reports LinkedIn au
   await http.put("/api/settings").set(auth).send(settings).expect(200);
   const { body: profile } = await http.get("/api/profile").expect(200);
   const path = "/api/profile/experiences/extract";
-  const { body: pdf } = await http.post(path).set(auth).send({ documentId: profile.documents[0].id }).expect(202);
+  const { body: pdf } = await http.post(path).set(auth).send({ documentId: profile.documents[0].id, scope: "experiences" }).expect(202);
   await vi.waitFor(async () => {
     const { body } = await http.get(`${path}/${pdf.taskId}`).expect(200);
     expect(body).toMatchObject({ state: "done", experiences: [{ id: expect.any(String), org: "Pine Street Labs" }], education: [] });
@@ -418,4 +418,57 @@ test("rejects a running original and kills a queued approval before execution", 
   expect((await http.get("/api/jobs").expect(200)).body).toContainEqual(expect.objectContaining({
     runId: approval.jobs[0].runId, status: "killed", approvalOf: "ready",
   }));
+});
+
+test("reviews and merges full smoke extraction from a renamed copy of the sample CV", async () => {
+  const { http, token } = await setup();
+  const auth = { "X-Handoff-Token": token };
+  const settings = (await http.get("/api/settings").expect(200)).body;
+  settings.stages.draft = { backend: "smoke", model: null, effort: null };
+  await http.put("/api/settings").set(auth).send(settings).expect(200);
+  const original = (await http.get("/api/profile").expect(200)).body;
+  await http.put("/api/profile").set(auth).send({ ...original, full_name: "Other User", email: "other@example.org", phone: "555-1234" }).expect(200);
+  const { body: upload } = await http.post("/api/profile/documents").set(auth)
+    .field("kind", "cv").attach("file", "fixtures/sample-resume.pdf", "renamed.pdf").expect(201);
+  const path = "/api/profile/experiences/extract";
+  const { body: { taskId } } = await http.post(path).set(auth).send({ documentId: upload.id }).expect(202);
+  let draft: { profile: Record<string, unknown>; answers: unknown[] };
+  await vi.waitFor(async () => {
+    const { body } = await http.get(`${path}/${taskId}`).expect(200);
+    expect(body).toMatchObject({
+      state: "done", profile: {
+        full_name: "Avery Example", email: "avery.student@example.com", is_sample: true,
+        skills: expect.arrayContaining(["TypeScript"]), experiences: expect.arrayContaining([expect.objectContaining({ org: "Pine Street Labs" })]),
+      },
+    });
+    draft = body;
+  });
+  expect(draft!.answers.length).toBeGreaterThanOrEqual(4);
+  expect(draft!.answers).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: "ai", opportunity: null }),
+  ]));
+  expect((await http.get("/api/profile")).body.full_name).toBe("Other User");
+  const body = { profile: { ...draft!.profile, phone: "", links: { github: "" } }, answers: draft!.answers };
+  const { body: saved } = await http.post("/api/profile/apply-extraction").set(auth).send(body).expect(200);
+  expect(saved).toMatchObject({ is_sample: true, phone: "555-1234", full_name: "Avery Example" });
+  expect(saved.experiences.filter((item: { org: string }) => item.org === "Pine Street Labs")).toHaveLength(1);
+  expect(saved.education).toHaveLength(1);
+  const { body: again } = await http.post("/api/profile/apply-extraction").set(auth).send(body).expect(200);
+  expect(again).toEqual(saved);
+});
+
+test("a sparse smoke source yields no unsupported profile facts or starter answers", async () => {
+  const { http, token } = await setup();
+  const auth = { "X-Handoff-Token": token };
+  const settings = (await http.get("/api/settings").expect(200)).body;
+  settings.stages.draft = { backend: "smoke", model: null, effort: null };
+  await http.put("/api/settings").set(auth).send(settings).expect(200);
+  const path = "/api/profile/experiences/extract";
+  const { body: { taskId } } = await http.post(path).set(auth).send({ text: "Résumé" }).expect(202);
+  await vi.waitFor(async () => {
+    const { body } = await http.get(`${path}/${taskId}`).expect(200);
+    expect(body).toMatchObject({
+      state: "done", profile: { full_name: "", email: "", skills: [], experiences: [], education: [] }, answers: [],
+    });
+  });
 });

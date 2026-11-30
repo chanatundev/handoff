@@ -231,7 +231,7 @@ export function createToolRegistry({
       user: wrapUntrusted(JSON.stringify({
         question, opportunity: op?.title, company: op?.organizer,
         applicant: { age: profile.age, grade: profile.grade, school: profile.school, location: profile.location, education: profile.education },
-        ...draftContext, CV: cvText?.slice(0, 12_000),
+        skills: profile.skills, ...draftContext, CV: cvText?.slice(0, 12_000),
         background: answerEntries(profile.answer_library, opportunity).map(({ question, answer }) => ({ question, answer })),
       })),
       schema: z.strictObject({ answer: draftSchema.shape.answer.nullable() }), signal,
