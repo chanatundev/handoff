@@ -59,6 +59,9 @@ button,textarea{font:inherit;color:inherit}
 .note{margin-top:20px;font-size:var(--t-ui);color:var(--muted)}
 .stage{margin:44px 0 0 var(--col4);position:relative}
 
+.stage-cap{max-width:70ch;margin-bottom:14px;font-size:var(--t-ui);color:var(--muted)}
+.stage-cap b{display:block;color:var(--ink);font-weight:600;font-size:16px}
+
 /* ===== the replay (product fragment) ===== */
 [data-ui]{font-size:14px;line-height:1.45}
 .replay{background:var(--surface);border-radius:12px 12px 0 0;padding:8px 8px 0;display:grid;grid-template-rows:auto 1fr;min-height:560px}
@@ -213,6 +216,10 @@ button,textarea{font:inherit;color:inherit}
 .res .r{text-align:right;font-weight:600;white-space:nowrap}
 .res .gap td{padding:10px;background:none!important}
 .res a{text-underline-offset:3px}
+.rules-lede{max-width:60ch;margin-top:24px}
+.rules .res{margin-top:40px}
+.res .r code{font-size:13px;font-weight:500;white-space:normal}
+.rules-foot,.proof-note{margin-top:20px;font-size:var(--t-ui);color:var(--muted)}
 .shots{display:grid;grid-template-columns:7fr 5fr;gap:12px;margin-top:48px}
 .shots figure img{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top left;background:#fff}
 .shots figcaption{font-size:var(--t-ui);color:var(--muted);margin-top:10px}
@@ -292,6 +299,7 @@ button,textarea{font:inherit;color:inherit}
 @media (max-width:720px){
   .hero-top{padding-top:32px}
   .hero-col{padding-top:18svh}
+  .stage-cap{padding:0 12px}
   .stage{margin-top:40px;margin-left:calc(-1 * var(--margin) + 8px);margin-right:calc(-1 * var(--margin) + 8px)}
   .replay{min-height:0}
   .r-f{grid-template-columns:1fr;gap:4px}
