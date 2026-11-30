@@ -20,10 +20,8 @@ returns only posting metadata and discards the snippets.
 
 ## Integration
 
-The orchestrator can add a future source `{ kind: "search", target: "<keywords>" }`.
-Pass `source.target` as `keywords` to `discoverPostings`, and use each returned
-ATS kind, board token, and posting ID to resolve the job through the corresponding
-public board API. When the ATS has missing details, the Find stage can call
-`read(posting.url)` for markdown and pass it through the existing untrusted-page
-extraction safeguards. Keep search and page reads outside the path for sources
-that already resolve their posting details through the board APIs.
+The dashboard's search sources pass `source.target` as `keywords` to
+`discoverPostings` and cache up to 25 results for 15 minutes. The Find stage
+resolves selected results through the corresponding public ATS API. When a
+posting has no description, Find can read its page with Keenable and pass the
+markdown through the existing untrusted-page extraction safeguards.

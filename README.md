@@ -159,6 +159,11 @@ another public ATS board by token or add a direct posting URL. Filter by title
 keywords and choose posting IDs, or let the find stage choose up to three
 opportunities per source.
 
+The optional Keenable web-search source starts disabled. Enable it in Sources
+to discover Greenhouse, Lever, and Ashby postings from a keyword query. Set
+`KEENABLE_API_KEY` for authenticated search. Without a key, Handoff tries
+Keenable's public endpoint and reports the reason if search is unavailable.
+
 Automatic submission is on by default. Turn off `autoSubmit` to fill for
 review. The sample profile can submit only on the loopback mocks.
 `maxSubmissionsPerDay` defaults to five submissions per UTC day and accepts

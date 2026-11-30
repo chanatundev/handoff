@@ -20,10 +20,12 @@ export function createKeenableClient(options: { apiKey?: string; fetch?: typeof 
     ? { "X-API-Key": key }
     : { "X-Keenable-Title": "Handoff" };
 
-  async function request<T>(endpoint: "search" | "fetch", body: object, schema: z.ZodType<T>): Promise<T> {
+  async function request<T>(endpoint: "search" | "fetch", body: object, schema: z.ZodType<T>, caller?: AbortSignal): Promise<T> {
     const url = `https://api.keenable.ai/v1/${endpoint}${key ? "" : "/public"}`;
     for (let attempt = 0; attempt < 2; attempt++) {
-      const signal = AbortSignal.timeout(requestTimeoutMs);
+      caller?.throwIfAborted();
+      const timeout = AbortSignal.timeout(requestTimeoutMs);
+      const signal = caller ? AbortSignal.any([caller, timeout]) : timeout;
       const response = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json", ...authHeaders },
@@ -31,7 +33,8 @@ export function createKeenableClient(options: { apiKey?: string; fetch?: typeof 
         redirect: "error",
         signal,
       }).catch((error: unknown) => {
-        if (signal.aborted || (error instanceof Error && error.name === "TimeoutError")) {
+        caller?.throwIfAborted();
+        if (timeout.aborted || (error instanceof Error && error.name === "TimeoutError")) {
           throw new Error(`Keenable ${endpoint} request timed out`);
         }
         throw new Error(`Keenable ${endpoint} request failed`);
@@ -52,7 +55,8 @@ export function createKeenableClient(options: { apiKey?: string; fetch?: typeof 
       }
 
       const payload: unknown = await response.json().catch(() => {
-        if (signal.aborted) throw new Error(`Keenable ${endpoint} request timed out`);
+        caller?.throwIfAborted();
+        if (timeout.aborted) throw new Error(`Keenable ${endpoint} request timed out`);
         return undefined;
       });
       const parsed = schema.safeParse(payload);
@@ -67,8 +71,8 @@ export function createKeenableClient(options: { apiKey?: string; fetch?: typeof 
       const { results } = await request("search", { query, max_results: limit }, searchResponse);
       return results;
     },
-    async read(url: string) {
-      const { results: [page] } = await request("fetch", { urls: [url] }, pageResponse);
+    async read(url: string, signal?: AbortSignal) {
+      const { results: [page] } = await request("fetch", { urls: [url] }, pageResponse, signal);
       if ("error" in page) throw new Error("Keenable fetch could not read the page");
       return { url: page.url, title: page.title, markdown: page.content };
     },
