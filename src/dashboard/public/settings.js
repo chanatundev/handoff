@@ -111,6 +111,8 @@ function build(root) {
     el('div', { className: 'panel-head' }, el('h2', { id: 'set-runs', textContent: 'Runs' })),
     el('div', { className: 'form-grid' }, concurrencyField, capField));
 
+  const safety = safetyPanel(sync);
+
   // Autonomous mode
   const schedule = draft.schedule;
   const details = el('div', { className: 'form-grid', hidden: !schedule.enabled });
@@ -152,9 +154,10 @@ function build(root) {
     { id: 'set-sources', label: 'Sources', node: sources },
     { id: 'set-models', label: 'Models', node: models },
     { id: 'set-runs', label: 'Runs', node: runs },
+    safety && { id: 'set-safety', label: 'Safety ceiling', node: safety },
     { id: 'set-auto', label: 'Schedule', node: auto },
     { id: 'set-submit', label: 'Advanced: submit', node: submitPanel },
-  ], { label: 'Settings sections', after: [bar.bar] }));
+  ].filter(Boolean), { label: 'Settings sections', after: [bar.bar] }));
   bar.set(dirty() ? 'dirty' : 'clean');
 
   const save = async () => {
@@ -188,6 +191,33 @@ function build(root) {
     });
   }
   root.replaceChildren(page);
+}
+
+const SAFETY_LEVELS = [
+  ['strict', 'Strict', 'Holds on anything unclear. Optional questions stay blank. Most runs stop for your review.'],
+  ['balanced', 'Balanced', 'Eligible unless a stated requirement clearly isn’t met. Ignores boilerplate and “preferred” items, and quotes the reason for any hold.'],
+  ['autonomous', 'Autonomous', 'Holds only when a hard requirement fails (work authorization, graduation date, location, age). Fills every field your profile can answer.'],
+];
+
+/** Safety ceiling: how much the model may decide on its own. The code-enforced rules never change. */
+function safetyPanel(sync) {
+  if (!('safetyLevel' in draft)) return null;
+  const group = el('div', { className: 'level-list', role: 'radiogroup', ariaLabelledby: 'set-safety' },
+    SAFETY_LEVELS.map(([value, title, desc]) => {
+      const input = el('input', { type: 'radio', name: 'safety-level', value, checked: draft.safetyLevel === value });
+      input.onchange = () => { if (input.checked) { draft.safetyLevel = value; sync(); } };
+      return el('label', { className: 'level' }, input,
+        el('span', {}, el('b', { textContent: title }), value === 'balanced' && el('small', { textContent: 'Default' }),
+          el('span', { className: 'hint', textContent: desc })));
+    }));
+  return el('section', { className: 'panel', ariaLabelledby: 'set-safety' },
+    el('div', { className: 'panel-head' },
+      el('h2', { id: 'set-safety', textContent: 'Safety ceiling' }),
+      el('p', { textContent: 'How much the model decides on its own. Higher levels hold less often, so more applications reach Ready to submit. You can change this for a single run when you start it.' })),
+    group,
+    el('p', { className: 'rule-note' }, icon(ICONS.lock),
+      el('span', {}, el('b', { textContent: 'The same at every level: ' }),
+        'pay, sign and consent are blocked; each submit needs your approval and passes every check; prompt injections, hidden fees and off-site links always stop the run; facts are never made up; demographic questions are declined.')));
 }
 
 /** "Submit without asking": advanced and off by default. On a server without it, say what that server does. */

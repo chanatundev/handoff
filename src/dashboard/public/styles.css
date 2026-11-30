@@ -973,3 +973,11 @@ a.btn-primary{color:var(--color-on-solid)}
   .ext-change{grid-template-columns:minmax(0,1fr)}
 }
 .skill-pick input,.ext-all input{margin-top:0;margin-bottom:0}
+
+.level-list{display:grid;gap:8px;margin-bottom:12px}
+.level{display:flex;align-items:flex-start;gap:12px;padding:12px 14px;border:1px solid var(--color-rule);border-radius:var(--radius-md);cursor:pointer}
+.level:has(input:checked){border-color:var(--color-ink);background:var(--color-inset)}
+.level input{margin-top:3px;accent-color:var(--color-ink)}
+.level b{font-weight:600;margin-right:8px}
+.level small{font-size:var(--text-xs, 12px);color:var(--color-muted)}
+.level .hint{display:block;margin-top:2px}

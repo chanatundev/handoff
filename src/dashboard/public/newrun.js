@@ -58,9 +58,16 @@ function build(form, { onStarted, onSettings, onSourcesChange, discover }) {
     announce(`${jobs.length} run${jobs.length === 1 ? '' : 's'} started${queued ? `, ${queued} queued` : ''}.`);
     onStarted(jobs);
   };
+  // Safety ceiling for this run only (servers that predate it have no safetyLevel setting).
+  const baseLevel = config.settings?.safetyLevel;
+  const level = baseLevel && el('select', { className: 'input', id: 'run-safety' },
+    [['strict', 'Strict'], ['balanced', 'Balanced'], ['autonomous', 'Autonomous']].map(([v, t]) => new Option(t, v)));
+  if (level) level.value = baseLevel;
   const overrides = () => {
     const override = Object.fromEntries(STAGES.filter((s) => JSON.stringify(stages[s]) !== JSON.stringify(base[s])).map((s) => [s, stages[s]]));
-    return Object.keys(override).length ? { stages: override } : {};
+    const out = Object.keys(override).length ? { stages: override } : {};
+    if (level && level.value !== baseLevel) out.safetyLevel = level.value;
+    return out;
   };
 
   // Sources: only the demo portals start ticked, so a run never fans out to every board by accident.
@@ -97,8 +104,9 @@ function build(form, { onStarted, onSettings, onSourcesChange, discover }) {
   const editors = el('div', { className: 'stage-list compact' }, stageHead(),
     STAGES.map((stage) => stageRow(stage, stages[stage], () => { renderSummary(); update(); }, { prefix: 'run' })));
   const change = el('details', { className: 'more' },
-    el('summary', { textContent: 'Change models for this run' }),
+    el('summary', { textContent: baseLevel ? 'Change models or safety ceiling for this run' : 'Change models for this run' }),
     editors, unavailableNote(),
+    level && el('label', { className: 'fld run-safety' }, el('span', { className: 'fld-label', textContent: 'Safety ceiling' }), level),
     el('p', { className: 'hint' }, 'Only this run. To change the defaults, ',
       Object.assign(el('button', { type: 'button', className: 'link-inline', textContent: 'open Settings' }), {
         onclick: () => { dialog().close(); onSettings(); },
