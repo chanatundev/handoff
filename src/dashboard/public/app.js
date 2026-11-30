@@ -1,5 +1,14 @@
 // Handoff dashboard. Everything from the API is untrusted page data:
 // render it with textContent only, never as HTML.
+import {
+  $, el, fill, api, announce, problem, STAGES, STAGE_LABEL,
+} from './ui.js';
+import {
+  config, loadConfig, loadSchedule, saveSettings, sourceName, stageSummary,
+} from './config.js';
+import { showSettings, settingsReplaced } from './settings.js';
+import { showProfile } from './profile.js';
+import { openNewRun } from './newrun.js';
 
 const DEMO_FEED = '/fixtures/sample-events.jsonl';
 const DEMO_TICK_MS = 900;
@@ -10,13 +19,18 @@ const RUN_POLL_MS = 3000;
 const HOLD_MS = 13000;
 // A finished run's summary stream is closed once it has been quiet this long.
 const SUMMARY_QUIET_MS = 700;
-const LIST_LIMIT = 8;
+const LIST_LIMIT = 10;
+// GET /api/jobs while any job is queued or running (contract), and slower while idle so
+// scheduled runs still show up.
+const JOBS_ACTIVE_MS = 2000;
+const JOBS_IDLE_MS = 6000;
+const SCHEDULE_POLL_MS = 30000;
 
-const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 
 const STATUS_LABEL = {
   idle: 'Waiting',
+  queued: 'Queued',
   running: 'Working',
   handoff_ready: 'Ready for you',
   halted_anomaly: 'Halted · check page',
@@ -24,7 +38,7 @@ const STATUS_LABEL = {
   failed: 'Failed',
 };
 const STATUS_TONE = {
-  idle: '', running: 'info', handoff_ready: 'you', halted_anomaly: 'warn', killed: 'bad', failed: 'bad',
+  idle: '', queued: '', running: 'info', handoff_ready: 'you', halted_anomaly: 'warn', killed: 'bad', failed: 'bad',
 };
 // Index into the progress steps: find, eligibility, fill, gate, your turn.
 const PHASE_OF = {
@@ -65,7 +79,12 @@ const state = {
   runId: null, // run shown in the detail view
   filter: 'all',
   replay: null, // { cursor, timer }
-  killPending: null, // runId
+  killPending: new Set(), // runIds
+  stopAllPending: false,
+  jobs: [], // GET /api/jobs, newest first
+  jobsById: new Map(),
+  jobsSupported: null, // false once the server answers 404
+  jobsTimer: null,
   drawer: false,
   queued: null,
   demoTimer: null,
@@ -166,22 +185,50 @@ function summaryOf(runId) {
   };
 }
 
+/* ---------- jobs ---------- */
+
+const isActive = (job) => job?.state === 'queued' || job?.state === 'running';
+
+/** A run as the list shows it: its events, overlaid with its job's queue state. */
+function rowOf(runId) {
+  const s = summaryOf(runId);
+  const job = state.jobsById.get(runId);
+  if (!job) return { ...s, job: null };
+  let { status } = s;
+  if (job.state === 'queued') status = 'queued';
+  else if (job.state === 'running' && !isFinished(status)) status = 'running';
+  else if (job.state === 'done' && !s.loaded && job.status) status = job.status;
+  return {
+    ...s,
+    job,
+    status,
+    source: job.source,
+    title: s.card?.opportunity.title ?? sourceName(job.source),
+    startedAt: job.startedAt ?? job.queuedAt ?? s.startedAt,
+    loaded: s.loaded || job.state !== 'done' || Boolean(job.status),
+  };
+}
+
+/** Run IDs newest first: the job list's order, then any trace-only runs. */
+function rowIds() {
+  const fromRuns = [...state.runs].reverse();
+  if (!state.jobs.length) return fromRuns;
+  const ids = state.jobs.map((j) => j.runId);
+  const seen = new Set(ids);
+  return [...ids, ...fromRuns.filter((id) => !seen.has(id))];
+}
+
+/** Jobs queued or running, plus runs whose events say they are running. */
+function activeRuns() {
+  const ids = new Set(state.jobs.filter(isActive).map((j) => j.runId));
+  for (const id of state.runs) {
+    const job = state.jobsById.get(id);
+    if (!job && statusOf(storeFor(id).events) === 'running') ids.add(id);
+  }
+  return [...ids];
+}
+
 /* ---------- formatting ---------- */
-
-function el(tag, props = {}, ...children) {
-  const node = Object.assign(document.createElement(tag), props);
-  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
-  return node;
-}
-
-/** Rebuild a node only when its content changes, so scroll, <details> and focus survive. */
-function fill(view, key, build) {
-  const next = JSON.stringify(key);
-  if (view.dataset.key === next) return false;
-  view.dataset.key = next;
-  view.replaceChildren(...(build() ?? []).filter(Boolean));
-  return true;
-}
 
 function chip(status, text = STATUS_LABEL[status] ?? status) {
   const node = el('span', { className: 'chip', textContent: text });
@@ -324,7 +371,7 @@ function closeDrawer() {
 
 const FILTERS = {
   all: () => true,
-  progress: (s) => s.status === 'running' || s.status === 'idle',
+  progress: (s) => s.status === 'running' || s.status === 'idle' || s.status === 'queued',
   you: (s) => s.status === 'handoff_ready' || s.status === 'halted_anomaly',
   stopped: (s) => s.status === 'killed' || s.status === 'failed',
 };
@@ -346,6 +393,8 @@ function progressBar(summary) {
 
 function progressLabel(summary) {
   const { status, filled, held } = summary;
+  if (status === 'queued') return 'Queued · starts when a slot is free';
+  if (status === 'running' && !summary.events.length) return 'Starting the browser';
   if (status === 'running') {
     const { reached } = progressOf(summary.events, status);
     if (reached >= 3) return `At the gate · ${held} held`;
@@ -365,22 +414,26 @@ function cardButton(label, onClick, className = 'btn btn-sm') {
   return button;
 }
 
-function killButton(runId, small) {
-  const pending = state.killPending === runId;
+function killButton(runId, small, label = 'Kill switch', name = '') {
+  const pending = state.killPending.has(runId) || state.stopAllPending;
   const button = el('button', { type: 'button', className: `btn btn-kill${small ? ' btn-sm' : ''}`, disabled: pending },
-    el('span', { textContent: pending ? 'Stopping…' : 'Kill switch' }));
+    el('span', { textContent: pending ? 'Stopping…' : label }));
+  if (name) button.ariaLabel = `${label}: ${name}`;
   button.onclick = (e) => { e.stopPropagation(); kill(runId); };
   return button;
 }
 
 function renderCards(summaries) {
-  const live = summaries.find((s) => s.status === 'running');
+  const running = summaries.filter((s) => s.status === 'running');
+  const queued = summaries.filter((s) => s.status === 'queued').length;
+  const live = running[0];
   const current = live ?? summaries[0];
   const waiting = summaries.filter(FILTERS.you);
   const held = summaries.reduce((n, s) => n + s.held, 0);
+  const canStart = state.jobsSupported !== false && !state.demo;
   const key = [current?.runId, current?.status, current?.filled, current?.held, current?.title,
-    progressOf(current?.events ?? [], current?.status ?? 'idle').reached, state.killPending,
-    waiting.map((s) => [s.runId, s.status, s.title]), held];
+    progressOf(current?.events ?? [], current?.status ?? 'idle').reached, [...state.killPending], state.stopAllPending,
+    waiting.map((s) => [s.runId, s.status, s.title]), held, running.length, queued, canStart];
 
   fill($('cards'), key, () => {
     const cards = [];
@@ -388,7 +441,9 @@ function renderCards(summaries) {
     if (current) {
       const card = el('div', { className: 'card', tabIndex: 0, role: 'button', ariaLabel: `Open run: ${current.title}` },
         el('div', { className: 'field' },
-          el('p', { className: 'k', textContent: `${live ? 'Current run' : 'Latest run'}${current.source ? ` · ${current.source}` : ''}` }),
+          el('p', { className: 'k', textContent: running.length > 1 || queued
+            ? [`${running.length} running`, queued && `${queued} queued`].filter(Boolean).join(' · ')
+            : `${live ? 'Current run' : 'Latest run'}${current.source ? ` · ${sourceName(current.source)}` : ''}` }),
           el('p', { className: 'v', textContent: current.title }),
           progressBar(current),
           el('p', { className: 'barlabel', textContent: progressLabel(current) })),
@@ -405,7 +460,9 @@ function renderCards(summaries) {
         el('div', { className: 'field' },
           el('p', { className: 'k', textContent: 'Current run' }),
           el('p', { className: 'v', textContent: 'No runs yet' }),
-          el('p', { className: 'barlabel' }, 'Start one with ', el('code', { textContent: 'npm run handoff -- run' }))),
+          canStart
+            ? el('p', { className: 'barlabel', textContent: 'Press New run, or turn on autonomous mode.' })
+            : el('p', { className: 'barlabel' }, 'Start one with ', el('code', { textContent: 'npm run handoff -- run' }))),
         el('div', { className: 'card-foot', textContent: 'Waiting for a run' })));
     }
     // Needs you
@@ -452,17 +509,24 @@ function renderTable(summaries) {
   }
   const shown = summaries.filter(FILTERS[state.filter]);
   const minute = Math.floor(Date.now() / 30000);
-  fill($('rows'), [state.filter, minute, shown.map((s) => [s.runId, s.status, s.title, s.filled, s.held, s.loaded])], () => shown.map((s) => {
+  const live = (s) => s.status === 'running' || s.status === 'queued';
+  fill($('rows'), [state.filter, minute, [...state.killPending], state.stopAllPending, shown.map((s) => [s.runId, s.status, s.title, s.filled, s.held, s.loaded, live(s) && progressLabel(s)])], () => shown.map((s) => {
+    const sub = live(s) ? progressLabel(s)
+      : s.loaded ? (s.source && sourceName(s.source) !== s.title ? sourceName(s.source) : `run ${shortId(s.runId)}`) : 'Loading…';
     const row = el('tr', { tabIndex: 0 },
       el('td', {}, el('div', { className: 'opp' },
         el('span', { className: 'ico', innerHTML: '' }, docIcon()),
         el('div', { style: 'min-width:0' },
           el('b', { textContent: s.loaded ? s.title : `Run ${shortId(s.runId)}` }),
-          el('small', { textContent: s.loaded ? (s.source && s.source !== s.title ? s.source : `run ${shortId(s.runId)}`) : 'Loading…' })))),
+          el('small', { textContent: sub }),
+          // Phones fold the status column into the title cell.
+          s.loaded && Object.assign(chip(s.status), { className: 'chip only-sm', ariaHidden: 'true' })))),
       el('td', { className: `num hide-sm${s.filled ? '' : ' zero'}`, textContent: String(s.filled) }),
       el('td', { className: `num hide-sm${s.held ? '' : ' zero'}`, textContent: String(s.held) }),
-      el('td', {}, s.loaded ? chip(s.status) : null),
-      el('td', { className: 'end', textContent: ago(s.startedAt) }));
+      el('td', { className: 'st' }, s.loaded ? chip(s.status) : null),
+      el('td', { className: 'end', textContent: ago(s.startedAt) }),
+      el('td', { className: 'act' }, live(s) && !state.demo
+        ? killButton(s.runId, true, s.status === 'queued' ? 'Cancel' : 'Stop', s.title) : null));
     row.onclick = () => openRun(s.runId);
     row.onkeydown = (e) => { if (e.key === 'Enter') openRun(s.runId); };
     return row;
@@ -471,7 +535,8 @@ function renderTable(summaries) {
   empty.hidden = shown.length > 0;
   empty.textContent = summaries.length
     ? 'No applications match this filter.'
-    : state.errors.size ? 'Could not load runs.' : 'No runs yet. Start one with npm run handoff -- run';
+    : state.errors.size ? 'Could not load runs.'
+      : state.jobsSupported ? 'No runs yet. Press New run to start one.' : 'No runs yet. Start one with npm run handoff -- run';
 }
 
 function docIcon() {
@@ -703,20 +768,33 @@ function primaryKind(events, status) {
   return 'browser';
 }
 
+const TRIGGER = { manual: 'You', schedule: 'Schedule', cli: 'Terminal', mcp: 'MCP client' };
+
+function queuedBox() {
+  const max = config.settings?.maxConcurrentRuns;
+  return el('div', { className: 'box box-pad' },
+    el('div', { className: 'state' },
+      el('div', {}, el('h3', { textContent: 'Queued' }),
+        el('p', { className: 'lead', textContent: `It starts as soon as a slot is free${max ? ` (${max} run${max === 1 ? '' : 's'} at a time)` : ''}. The live view appears here.` }))));
+}
+
 function renderRun() {
   const store = storeFor(state.runId);
   const events = visibleEvents(store);
-  const status = statusOf(events);
+  const job = state.jobsById.get(state.runId) ?? null;
+  const queued = job?.state === 'queued' && !events.length;
+  const status = queued ? 'queued' : statusOf(events);
   const liveStatus = statusOf(store.events);
   const card = cardOf(store, events);
-  const summary = summaryOf(state.runId);
-  const kind = primaryKind(events, status);
+  const summary = rowOf(state.runId);
+  const kind = queued ? 'queued' : primaryKind(events, status);
 
   $('run-title').textContent = summary.title;
   const op = card?.opportunity;
   const sub = state.replay ? 'Played back from the audit log. No browser is running.'
     : op ? [op.organizer !== 'unknown' && op.organizer, op.deadline && `deadline ${op.deadline}`, op.fee_usd === 0 ? 'free' : op.fee_usd === 'unknown' ? 'fee unknown' : `$${op.fee_usd} fee`, `run cost ${money(card.cost_usd)}`].filter(Boolean).join(' · ')
-    : [summary.source, events[0] && `started ${clock(events[0].timestamp)}`, status === 'running' && 'it stops before anything it can’t undo'].filter(Boolean).join(' · ');
+    : queued ? [sourceName(job.source), `queued ${clock(job.queuedAt)}`].join(' · ')
+    : [summary.source && sourceName(summary.source) !== summary.title && sourceName(summary.source), events[0] && `started ${clock(events[0].timestamp)}`, status === 'running' && 'it stops before anything it can’t undo'].filter(Boolean).join(' · ');
   $('run-sub').textContent = sub;
 
   const badge = $('status');
@@ -727,18 +805,21 @@ function renderRun() {
   badge.dataset.tone = status === 'running' && kind === 'handoff' ? 'you' : STATUS_TONE[status];
   if (status === 'running' && kind !== 'handoff' && !state.replay) badge.dataset.live = ''; else delete badge.dataset.live;
 
-  if (liveStatus !== 'running' && state.killPending === state.runId) state.killPending = null;
-  const canKill = liveStatus === 'running' && !state.replay;
+  const runActive = liveStatus === 'running' || (isActive(job) && !isFinished(liveStatus));
+  if (!runActive) state.killPending.delete(state.runId);
+  const canKill = runActive && !state.replay;
+  const pending = state.killPending.has(state.runId) || state.stopAllPending;
   $('kill').hidden = !canKill;
-  $('kill').disabled = state.killPending === state.runId;
-  $('kill-label').textContent = state.killPending === state.runId ? 'Stopping…' : 'Kill switch';
+  $('kill').disabled = pending;
+  $('kill-label').textContent = pending ? 'Stopping…' : queued ? 'Cancel run' : 'Kill switch';
   $('replay-toggle').hidden = !isFinished(liveStatus);
   $('replay-toggle').textContent = state.replay ? 'Exit replay' : 'Replay run';
 
   // Primary: one thing per state.
   const keyEvents = events.length;
   fill($('primary'), [state.runId, kind, keyEvents, Boolean(card), state.demo], () => [
-    kind === 'browser' ? browserBox(events, state.replay ? 'What the agent saw' : 'What the agent sees')
+    kind === 'queued' ? queuedBox()
+      : kind === 'browser' ? browserBox(events, state.replay ? 'What the agent saw' : 'What the agent sees')
       : kind === 'handoff' ? handoffBox(events, status, card)
       : kind === 'evidence' ? evidenceBox(events, card)
       : kind === 'killed' ? killedBox(events)
@@ -747,11 +828,20 @@ function renderRun() {
 
   renderSteps(stepsFor(events, status, card));
   const total = (pick) => events.reduce((sum, e) => sum + (pick(e) ?? 0), 0);
-  fill($('run-facts'), [total((e) => e.cost_usd), total((e) => e.usage?.input_tokens), total((e) => e.usage?.output_tokens)], () => [
-    el('dt', { textContent: 'Model cost' }), el('dd', { textContent: money(total((e) => e.cost_usd)) }),
+  fill($('run-facts'), [total((e) => e.cost_usd), total((e) => e.usage?.input_tokens), total((e) => e.usage?.output_tokens), job?.trigger, config.settings?.spendCapUsd], () => [
+    el('dt', { textContent: 'Model cost' }),
+    el('dd', { textContent: money(total((e) => e.cost_usd)) + (config.settings ? ` of $${config.settings.spendCapUsd.toFixed(2)}` : '') }),
     el('dt', { textContent: 'Tokens in / out' }),
     el('dd', { textContent: `${total((e) => e.usage?.input_tokens).toLocaleString('en-US')} / ${total((e) => e.usage?.output_tokens).toLocaleString('en-US')}` }),
+    job && el('dt', { textContent: 'Started by' }), job && el('dd', { textContent: TRIGGER[job.trigger] ?? job.trigger }),
   ]);
+  // The models this run uses, one click away.
+  fill($('run-models'), [state.runId, job?.stages, Boolean(config.catalog)], () => (job?.stages ? [
+    el('details', { className: 'more' },
+      el('summary', { textContent: 'Models for this run' }),
+      el('dl', { className: 'facts stack' }, STAGES.flatMap((stage) => [
+        el('dt', { textContent: STAGE_LABEL[stage] }), el('dd', { textContent: stageSummary(job.stages[stage]) })]))),
+  ] : []));
 
   // The screenshot moves to the side whenever the primary view is not the browser.
   const shotEvent = events.findLast((e) => shotUrl(e.screenshot_path));
@@ -801,21 +891,35 @@ function renderReplay(store) {
 
 /* ---------- render ---------- */
 
-function render() {
-  const summaries = [...state.runs].reverse().slice(0, LIST_LIMIT).map(summaryOf);
-  const live = summaries.find((s) => s.status === 'running');
-  $('live-dot').hidden = !live;
-  $('demo-chip').hidden = !state.demo;
-  $('nav-dashboard').toggleAttribute('aria-current', state.view === 'dashboard');
-  if (state.view === 'dashboard') $('nav-dashboard').setAttribute('aria-current', 'page');
-  $('nav-run').toggleAttribute('aria-current', state.view === 'run');
-  if (state.view === 'run') $('nav-run').setAttribute('aria-current', 'page');
-  $('nav-run').disabled = !state.runs.length;
+const NAV = { 'nav-dashboard': ['dashboard', 'run'], 'nav-profile': ['profile'], 'nav-settings': ['settings'] };
 
-  $('dashboard-view').hidden = state.view !== 'dashboard';
-  $('run-view').hidden = state.view !== 'run';
+function render() {
+  const active = activeRuns();
+  const summaries = rowIds().slice(0, Math.max(LIST_LIMIT, active.length)).map(rowOf);
+  const live = summaries.find((s) => s.status === 'running');
+  for (const id of state.killPending) if (!active.includes(id)) state.killPending.delete(id);
+  if (!active.length) state.stopAllPending = false;
+  $('live-dot').hidden = !active.length;
+  $('demo-chip').hidden = !state.demo;
+  for (const [id, views] of Object.entries(NAV)) {
+    if (views.includes(state.view)) $(id).setAttribute('aria-current', 'page');
+    else $(id).removeAttribute('aria-current');
+  }
+  for (const view of ['dashboard', 'run', 'profile', 'settings']) $(`${view}-view`).hidden = state.view !== view;
+
+  const onRuns = state.view === 'dashboard' || state.view === 'run';
+  $('run-select').hidden = !onRuns;
+  $('new-run').hidden = state.view !== 'dashboard';
+  $('new-run').disabled = state.demo;
+  // Stop all is global while anything runs; the run view's own kill switch covers a single run.
+  const stopAll = $('stop-all');
+  stopAll.hidden = !active.length || (state.view === 'run' && active.length === 1 && active[0] === state.runId);
+  stopAll.disabled = state.stopAllPending;
+  $('stop-all-label').textContent = state.stopAllPending ? 'Stopping…' : active.length > 1 ? `Stop all (${active.length})` : 'Stop all';
+
   if (state.view === 'dashboard') {
-    $('page-title').textContent = 'Dashboard';
+    $('page-title').textContent = 'Applications';
+    renderAuto();
     renderCards(summaries);
     renderTable(summaries);
     // The audit log and status always track the run in focus, even while the drawer is closed.
@@ -825,10 +929,16 @@ function render() {
       renderDrawerFor(focus.runId, focus.events);
     }
     $('drawer-root').hidden = true;
-  } else if (state.runId) {
-    $('page-title').replaceChildren(el('span', { className: 'muted', style: 'font-weight:400', textContent: 'Dashboard / ' }),
-      live?.runId === state.runId ? 'Current run' : `Run ${shortId(state.runId)}`);
+  } else if (state.view === 'run' && state.runId) {
+    const crumb = el('button', { type: 'button', className: 'crumb', textContent: 'Applications' });
+    crumb.onclick = showDashboard;
+    const here = rowOf(state.runId);
+    $('page-title').replaceChildren(crumb, el('span', { className: 'muted', ariaHidden: 'true', textContent: ' / ' }),
+      here.status === 'running' ? 'Live run' : here.status === 'queued' ? 'Queued run' : `Run ${shortId(state.runId)}`);
     renderRun();
+  } else {
+    $('page-title').textContent = state.view === 'profile' ? 'Profile' : 'Settings';
+    $('drawer-root').hidden = true;
   }
   renderRunSelect(live?.runId ?? summaries[0]?.runId);
   renderNotice();
@@ -841,11 +951,11 @@ function renderDrawerFor(runId, events) {
 function renderRunSelect(fallback) {
   const select = $('run-select');
   const label = (id) => {
-    const s = summaryOf(id);
+    const s = rowOf(id);
     return `${s.loaded ? s.title : 'Run'} · ${shortId(id)}`;
   };
-  const ids = [...state.runs].reverse();
-  fill(select, [ids, ids.map((id) => summaryOf(id).title)], () => (ids.length
+  const ids = rowIds();
+  fill(select, [ids, ids.map((id) => rowOf(id).title)], () => (ids.length
     ? ids.map((id) => new Option(label(id), id))
     : [new Option('No runs yet', '')]));
   select.value = (state.view === 'run' ? state.runId : fallback) ?? '';
@@ -943,9 +1053,9 @@ async function loadSummaries() {
   if (loading || state.demo) return;
   loading = true;
   try {
-    for (const runId of [...state.runs].reverse().slice(0, LIST_LIMIT)) {
+    for (const runId of rowIds().slice(0, LIST_LIMIT)) {
       const store = storeFor(runId);
-      if (store.events.length || store.source) continue;
+      if (store.events.length || store.source || state.jobsById.get(runId)?.state === 'queued') continue;
       connect(runId, false);
       await new Promise((done) => {
         const started = Date.now();
@@ -978,6 +1088,7 @@ function openRun(runId) {
   if (state.runId !== runId) stopReplay();
   state.runId = runId;
   state.view = 'run';
+  setHash(null);
   state.drawer = false;
   state.openedAt = Date.now();
   if (state.queued === runId) state.queued = null;
@@ -991,6 +1102,7 @@ function openRun(runId) {
 function showDashboard() {
   stopReplay();
   state.view = 'dashboard';
+  setHash(null);
   state.drawer = false;
   render();
   loadSummaries();
@@ -1073,8 +1185,10 @@ function playDemo(runId, lines) {
 
 async function kill(runId) {
   const store = storeFor(runId);
-  if (statusOf(store.events) !== 'running' || state.killPending === runId) return;
-  state.killPending = runId;
+  const job = state.jobsById.get(runId);
+  const live = statusOf(store.events) === 'running' || (isActive(job) && !isFinished(statusOf(store.events)));
+  if (!live || state.killPending.has(runId)) return;
+  state.killPending.add(runId);
   render();
 
   if (state.demo) {
@@ -1089,22 +1203,198 @@ async function kill(runId) {
   }
 
   // Watch the run so the kill shows up as soon as the trace confirms it.
-  connect(runId, runId === state.runId);
+  if (job?.state !== 'queued') connect(runId, runId === state.runId);
   try {
-    const response = await fetch('/api/kill', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ runId }),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    await api('/api/kill', { method: 'POST', body: { runId }, timeout: 5000 });
     setError('kill', null);
-    // The status changes only when the trace confirms the kill.
+    // The status changes only when the trace (or the job list) confirms the kill.
+    if (state.jobsSupported) pollJobs();
   } catch (error) {
-    state.killPending = null;
+    state.killPending.delete(runId);
     setError('kill', `Kill request failed (${error.message}). Press again, or run “npm run handoff -- kill”.`);
     render();
   }
+}
+
+/** Kill every running job and clear the queue. */
+async function stopAll() {
+  const active = activeRuns();
+  if (!active.length || state.stopAllPending) return;
+  if (state.demo) { active.forEach(kill); return; }
+  state.stopAllPending = true;
+  render();
+  try {
+    await api('/api/kill', { method: 'POST', body: {}, timeout: 5000 });
+    setError('kill', null);
+    announce('Stopping all runs and clearing the queue.');
+    if (state.jobsSupported) pollJobs();
+  } catch (error) {
+    state.stopAllPending = false;
+    setError('kill', error.status === 400
+      ? 'This server can only stop one run at a time. Use each run’s Stop button, or run “npm run handoff -- kill”.'
+      : `Stop all failed (${error.message}). Press again, or run “npm run handoff -- kill”.`);
+    render();
+  }
+}
+
+/* ---------- jobs: queued and running runs ---------- */
+
+function announceJob(job) {
+  const name = sourceName(job.source);
+  if (job.state === 'running') announce(`${name} started.`);
+  else if (job.state === 'done') announce(`${name}: ${STATUS_LABEL[job.status] ?? 'finished'}.`);
+}
+
+function applyJobs(list, { merge = false } = {}) {
+  const incoming = list.filter((j) => j && typeof j.runId === 'string');
+  const next = merge ? [...incoming, ...state.jobs.filter((j) => !incoming.some((n) => n.runId === j.runId))] : incoming;
+  const before = state.jobsById;
+  const changed = JSON.stringify(next) !== JSON.stringify(state.jobs);
+  state.jobs = next;
+  state.jobsById = new Map(next.map((j) => [j.runId, j]));
+  for (const job of next) {
+    const was = before.get(job.runId);
+    // Each running job streams its own events, so every row is live.
+    if (job.state === 'running' && !isFinished(statusOf(storeFor(job.runId).events))) connect(job.runId, job.runId === state.runId);
+    if (was && was.state !== job.state) announceJob(job);
+    else if (!was && before.size && job.trigger === 'schedule') announce(`Autonomous mode started a run for ${sourceName(job.source)}.`);
+  }
+  if (changed) scheduleRender();
+}
+
+async function pollJobs() {
+  clearTimeout(state.jobsTimer);
+  if (state.demo || state.jobsSupported === false) return;
+  try {
+    const jobs = await api('/api/jobs', { timeout: 4000 });
+    if (!Array.isArray(jobs)) throw new Error('unexpected job list');
+    state.jobsSupported = true;
+    applyJobs(jobs);
+  } catch (error) {
+    // An older server has no job queue: the list falls back to /api/runs.
+    if (error.status === 404) { state.jobsSupported = false; render(); return; }
+  }
+  state.jobsTimer = setTimeout(pollJobs, state.jobs.some(isActive) ? JOBS_ACTIVE_MS : JOBS_IDLE_MS);
+}
+
+function startNewRun() {
+  openNewRun({
+    onStarted: (jobs) => {
+      state.jobsSupported = true;
+      applyJobs(jobs, { merge: true });
+      state.filter = 'all';
+      render();
+      pollJobs();
+    },
+    onSettings: () => showPage('settings'),
+  });
+}
+
+/* ---------- autonomous mode ---------- */
+
+const hm = (iso) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+
+function nextText(iso) {
+  const at = Date.parse(iso);
+  if (!at) return 'soon';
+  const mins = Math.round((at - Date.now()) / 60000);
+  if (mins <= 0) return 'any moment';
+  if (mins < 60) return `at ${hm(iso)} (in ${mins} min)`;
+  const sameDay = new Date(at).toDateString() === new Date().toDateString();
+  return sameDay ? `at ${hm(iso)}` : `${new Date(at).toLocaleDateString('en-GB', { weekday: 'short' })} ${hm(iso)}`;
+}
+
+function everyText(minutes) {
+  if (minutes === 60) return 'every hour';
+  if (minutes === 1440) return 'every day';
+  if (minutes % 60 === 0) return `every ${minutes / 60} hours`;
+  return `every ${minutes} min`;
+}
+
+function sourcesText(ids) {
+  if (!ids?.length) return 'all sources';
+  return ids.length === 1 ? sourceName(ids[0]) : `${ids.length} sources`;
+}
+
+function renderAuto() {
+  const box = $('auto');
+  const sched = config.schedule;
+  box.hidden = !sched || state.demo;
+  if (!sched) return;
+  const on = Boolean(sched.enabled);
+  const sources = config.settings?.schedule?.sources ?? [];
+  const hadFocus = box.contains(document.activeElement) && document.activeElement.classList.contains('switch');
+  box.toggleAttribute('data-on', on);
+  const rebuilt = fill(box, [on, sched.nextRunAt, sched.intervalMinutes, sources, Boolean(config.settings), state.autoPending, Math.floor(Date.now() / 30000)], () => {
+    const toggle = config.settings && switchFor(on);
+    const edit = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Schedule' });
+    edit.onclick = () => showPage('settings');
+    return [
+      el('span', { className: 'auto-dot', ariaHidden: 'true' }),
+      el('div', { className: 'auto-text' },
+        el('p', {}, el('b', { id: 'auto-title', textContent: 'Autonomous mode' }),
+          el('span', { className: 'auto-state', textContent: on ? 'On' : 'Off' }),
+          on && el('span', { className: 'auto-when', textContent: `Next run ${nextText(sched.nextRunAt)} · ${everyText(sched.intervalMinutes)} · ${sourcesText(sources)}` })),
+        el('small', { id: 'auto-desc', textContent: on
+          ? 'Handoff finds and prepares applications on its own. It always stops before submit.'
+          : 'Handoff runs only when you start one. Turn this on to let it work on its own; it still stops before submit.' })),
+      el('div', { className: 'auto-actions' }, toggle, edit),
+    ];
+  });
+  if (rebuilt && hadFocus) box.querySelector('.switch')?.focus();
+}
+
+function switchFor(on) {
+  // Not disabled while saving: a disabled button drops keyboard focus. toggleAuto ignores repeats.
+  const button = el('button', { type: 'button', className: 'switch' },
+    el('span', { className: 'switch-knob', ariaHidden: 'true' }));
+  button.setAttribute('role', 'switch');
+  button.setAttribute('aria-checked', String(on));
+  button.setAttribute('aria-labelledby', 'auto-title');
+  button.setAttribute('aria-describedby', 'auto-desc');
+  if (state.autoPending) button.setAttribute('aria-busy', 'true');
+  button.onclick = () => toggleAuto(!on);
+  return button;
+}
+
+async function toggleAuto(on) {
+  const previous = config.settings;
+  if (!previous || state.autoPending) return;
+  state.autoPending = true;
+  config.schedule = { ...config.schedule, enabled: on };
+  render();
+  try {
+    await saveSettings({ ...previous, schedule: { ...previous.schedule, enabled: on } });
+    settingsReplaced(previous);
+    await loadSchedule();
+    setError('auto', null);
+    const next = config.schedule?.nextRunAt;
+    announce(on ? `Autonomous mode on.${next ? ` Next run at ${hm(next)}.` : ''}` : 'Autonomous mode off.');
+  } catch (error) {
+    config.schedule = { ...config.schedule, enabled: !on };
+    setError('auto', `Autonomous mode was not changed. ${problem(error, 'settings')}`);
+  } finally {
+    state.autoPending = false;
+    render();
+  }
+}
+
+/* ---------- pages ---------- */
+
+function setHash(view) {
+  const base = `${location.pathname}${location.search}`;
+  history.replaceState(null, '', view ? `${base}#/${view}` : base);
+}
+
+function showPage(view) {
+  stopReplay();
+  state.view = view;
+  state.drawer = false;
+  setHash(view);
+  render();
+  $('content').scrollTop = 0;
+  if (view === 'settings') showSettings($('settings-view'), { saved: render });
+  else showProfile($('profile-view'));
 }
 
 /* ---------- replay ---------- */
@@ -1154,10 +1444,16 @@ $('open-log').onclick = openDrawer;
 $('drawer-close').onclick = closeDrawer;
 $('scrim').onclick = closeDrawer;
 $('nav-dashboard').onclick = showDashboard;
-$('nav-run').onclick = () => {
-  const summaries = [...state.runs].reverse().map(summaryOf);
-  openRun((summaries.find((s) => s.status === 'running') ?? summaries[0])?.runId);
-};
+$('nav-profile').onclick = () => showPage('profile');
+$('nav-settings').onclick = () => showPage('settings');
+$('new-run').onclick = startNewRun;
+$('stop-all').onclick = stopAll;
+window.addEventListener('hashchange', route);
+
+function route() {
+  const view = location.hash.match(/^#\/(profile|settings)$/)?.[1];
+  if (view && state.view !== view) showPage(view);
+}
 $('run-select').onchange = (e) => openRun(e.target.value || null);
 for (const button of $('filters').children) {
   button.onclick = () => { state.filter = button.dataset.filter; render(); };
@@ -1190,8 +1486,15 @@ async function start() {
   const wanted = params.get('run');
   if (runs.includes(wanted)) openRun(wanted);
   else render();
+  route();
   loadSummaries();
   setTimeout(pollRuns, RUN_POLL_MS);
+  // v3 controls. Each degrades on its own when the server predates it.
+  pollJobs();
+  loadConfig().then(scheduleRender, () => {});
+  const schedule = () => loadSchedule().then(scheduleRender);
+  schedule();
+  setInterval(() => { if (state.view === 'dashboard') schedule(); }, SCHEDULE_POLL_MS);
 }
 
 start();

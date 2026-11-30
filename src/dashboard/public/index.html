@@ -21,8 +21,9 @@
     </div>
     <nav aria-label="Main">
       <ul class="nav">
-        <li><button id="nav-dashboard" type="button" aria-current="page"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Dashboard</button></li>
-        <li><button id="nav-run" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M8 4.5V8l2.5 1.5"/></svg>Current run<span id="live-dot" class="badge" title="A run is live" hidden></span></button></li>
+        <li><button id="nav-dashboard" type="button" aria-current="page"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Applications<span id="live-dot" class="badge" title="A run is live" hidden><span class="sr-only">, a run is live</span></span></button></li>
+        <li><button id="nav-profile" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5"/></svg>Profile</button></li>
+        <li><button id="nav-settings" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>Settings</button></li>
       </ul>
     </nav>
     <div class="side-foot"><b>Stop from a terminal</b><code>npm run handoff -- kill</code></div>
@@ -30,15 +31,20 @@
 
   <div class="main">
     <header class="mainhead">
-      <h1 id="page-title">Dashboard</h1>
-      <span id="demo-chip" class="chip push" title="Sample events, not a live run. The browser and kill API are not connected." hidden>Demo data</span>
-      <select id="run-select" class="select" aria-label="Run"></select>
+      <h1 id="page-title">Applications</h1>
+      <span class="grow"></span>
+      <span id="demo-chip" class="chip" title="Sample events, not a live run. The browser and kill API are not connected." hidden>Demo data</span>
+      <select id="run-select" class="select hide-sm" aria-label="Run"></select>
+      <button id="stop-all" class="btn btn-kill" type="button" hidden><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="currentColor"/></svg><span id="stop-all-label">Stop all</span></button>
+      <button id="new-run" class="btn btn-primary" type="button"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>New run</button>
     </header>
 
     <div id="content" class="content">
       <div id="notice" class="notice" role="alert" hidden></div>
+      <p id="live" class="sr-only" aria-live="polite"></p>
 
       <section id="dashboard-view" class="view" aria-labelledby="now-title">
+        <div id="auto" class="box auto" role="region" aria-label="Autonomous mode" hidden></div>
         <div class="sec"><h2 id="now-title">Right now</h2></div>
         <div id="cards" class="cards"></div>
         <div class="gap"></div>
@@ -51,7 +57,7 @@
         </div>
         <div class="table">
           <table>
-            <thead><tr><th scope="col">Opportunity</th><th scope="col" class="num hide-sm">Fields filled</th><th scope="col" class="num hide-sm">Held</th><th scope="col">Status</th><th scope="col" class="end">Started</th></tr></thead>
+            <thead><tr><th scope="col">Opportunity</th><th scope="col" class="num hide-sm">Fields filled</th><th scope="col" class="num hide-sm">Held</th><th scope="col" class="st">Status</th><th scope="col" class="end">Started</th><th scope="col" class="act"><span class="sr-only">Actions</span></th></tr></thead>
             <tbody id="rows"></tbody>
           </table>
           <p id="rows-empty" class="empty" hidden></p>
@@ -89,14 +95,22 @@
             <h3 id="progress-title" class="side-title">Progress</h3>
             <ol id="steps" class="steps"></ol>
             <dl id="run-facts" class="facts sep"></dl>
+            <div id="run-models"></div>
             <div id="thumb-slot"></div>
             <button id="open-log" class="link-row" type="button">Audit log<span id="log-count"></span></button>
           </aside>
         </div>
       </section>
+
+      <section id="profile-view" class="view" aria-label="Profile" hidden></section>
+      <section id="settings-view" class="view" aria-label="Settings" hidden></section>
     </div>
   </div>
 </div>
+
+<dialog id="newrun" class="dialog" aria-labelledby="newrun-title">
+  <form id="newrun-form" method="dialog"></form>
+</dialog>
 
 <div id="drawer-root" hidden>
   <div id="scrim" class="scrim"></div>
