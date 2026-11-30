@@ -6,7 +6,7 @@ import {
 } from './ui.js';
 import { config, loadConfig, autoSubmitOn } from './config.js';
 import { answersPanel, loadAnswers } from './answers.js';
-import { openExtract } from './extract.js';
+import { openExtract, dropZone, dateRange } from './extract.js';
 
 const KINDS = { cv: 'CV', cover_letter: 'Cover letter', portfolio: 'Portfolio', transcript: 'Transcript', other: 'Other' };
 const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg';
@@ -32,6 +32,7 @@ function normalize(p) {
   rest.links = { website: '', portfolio: '', github: '', linkedin: '', ...rest.links };
   rest.experiences = Array.isArray(rest.experiences) ? rest.experiences : [];
   rest.education = Array.isArray(rest.education) ? rest.education : [];
+  rest.skills = Array.isArray(rest.skills) ? rest.skills : [];
   rest.phone ??= '';
   rest.location ??= '';
   rest.blocked_actions ??= [];
@@ -76,10 +77,12 @@ function build(root) {
 
   const sections = {
     basics: basicsPanel(sync),
+    skills: skillsPanel(sync),
     education: entriesPanel(EDUCATION, sync),
     experience: entriesPanel(EXPERIENCE, sync, {
       action: aiButton(() => openExtract({
         documents: profile.documents,
+        onUploaded: (doc) => { profile.documents.push(doc); build(root); },
         linkedin: draft.links.linkedin,
         have: { experiences: draft.experiences, education: draft.education },
         onAdd: ({ experiences, education }) => {
@@ -96,19 +99,21 @@ function build(root) {
     answers: answersPanel(),
     limits: limitsPanel(sync),
   };
+  const setup = setupCard(root);
   const drafted = [sections.basics, sections.education, sections.experience, sections.links, sections.limits];
 
   const page = el('div', { className: 'page-wide' }, tocLayout([
     { id: 'pro-basics', label: 'Basics', node: sections.basics },
     { id: 'pro-edu', label: 'Education', node: sections.education },
     { id: 'pro-exp', label: 'Experience', node: sections.experience },
+    { id: 'pro-skills', label: 'Skills', node: sections.skills },
     { id: 'pro-docs', label: 'Documents', node: sections.documents },
     { id: 'pro-links', label: 'Links', node: sections.links },
     { id: 'pro-answers', label: 'Answers', node: sections.answers },
     { id: 'pro-limits', label: 'Limits', node: sections.limits },
   ], {
     label: 'Profile sections',
-    before: [profile.is_sample ? sampleBanner(root) : null],
+    before: [setup, profile.is_sample ? sampleBanner(root) : null],
     after: [bar.bar, !profile.is_sample && resetLink(root)],
     aside: el('p', { className: 'toc-note' }, icon(ICONS.lock, 14),
       el('span', { textContent: 'Your profile stays on this computer. It is only sent to the model backend you choose in Settings.' })),
@@ -140,8 +145,16 @@ function build(root) {
       const body = { ...draft, ...(draft.education[0]?.school && { school: draft.education[0].school }) };
       const saved = await api('/api/profile', { method: 'PUT', body });
       const wasSample = profile.is_sample;
+      const skillsDropped = body.skills.length > 0 && !Array.isArray(saved?.skills);
       profile = { ...saved, documents: Array.isArray(saved?.documents) ? saved.documents : profile.documents };
       draft = normalize(profile);
+      if (skillsDropped) {
+        build(root);
+        const note = 'Saved, except skills: this Handoff server can’t store them yet. Update Handoff and restart it.';
+        root.querySelector('.skill-status')?.replaceChildren(note);
+        announce(note);
+        return;
+      }
       if (wasSample && !profile.is_sample) {
         build(root);
         announce('Profile saved. It is now your own profile, so runs can submit to real employers.');
@@ -171,6 +184,93 @@ function aiButton(onClick) {
   const button = el('button', { type: 'button', className: 'btn btn-sm btn-ai' }, icon(ICONS.sparkle, 14), 'Fill with AI');
   button.onclick = onClick;
   return button;
+}
+
+/* ---------- set up from a CV or LinkedIn ---------- */
+
+let setupNote = ''; // survives the rebuild after items are added
+
+function setupCard(root) {
+  const status = el('p', { className: 'setup-status', role: 'status', textContent: setupNote });
+  setupNote = '';
+  const open = (options) => {
+    // Adding saves straight to the server and reloads the form, which would drop unsaved edits.
+    if (dirty() || editingAny()) {
+      status.dataset.tone = 'warn';
+      status.textContent = 'Save or discard your unsaved changes first, then set up from your CV.';
+      return;
+    }
+    status.textContent = '';
+    openExtract({
+      scope: 'profile',
+      documents: profile.documents,
+      linkedin: profile.links?.linkedin,
+      have: normalize(profile),
+      onUploaded: (doc) => { profile.documents.push(doc); build(root); },
+      onApplied: (saved, n) => {
+        profile = { ...saved, documents: Array.isArray(saved?.documents) ? saved.documents : profile.documents };
+        draft = normalize(profile);
+        setupNote = `${n} item${n === 1 ? '' : 's'} added to your profile and saved.`;
+        build(root);
+        loadAnswers(profile, true);
+        announce(setupNote);
+        document.getElementById('content').scrollTop = 0;
+        root.querySelector('.setup h2')?.focus();
+      },
+      ...options,
+    });
+  };
+  const way = (label, shape, start) => {
+    const b = el('button', { type: 'button', className: 'btn' }, icon(shape, 14), label);
+    b.onclick = () => open({ start });
+    return b;
+  };
+  return el('section', { className: 'setup', ariaLabelledby: 'setup-title' },
+    el('div', { className: 'setup-head' },
+      el('span', { className: 'setup-ico', ariaHidden: 'true' }, icon(ICONS.sparkle, 20)),
+      el('div', {},
+        el('h2', { id: 'setup-title', tabIndex: -1, textContent: 'Set up from your CV or LinkedIn' }),
+        el('p', { textContent: 'Fill with AI drafts your contact details, education, experience, skills and starter answers. You review everything before it’s added.' }))),
+    dropZone((file) => open({ start: 'document', file })),
+    el('div', { className: 'setup-ways' },
+      el('span', { textContent: 'Or use' }),
+      profile.documents.some((d) => /\.(pdf|docx)$/i.test(d.filename ?? '')) && way('A saved document', ICONS.file, 'document'),
+      way('A LinkedIn URL', ICONS.external, 'linkedin'),
+      way('Pasted text', ICONS.plus, 'text')),
+    status);
+}
+
+/* ---------- skills ---------- */
+
+function skillsPanel(sync) {
+  const list = el('ul', { className: 'skills', ariaLabel: 'Your skills' });
+  const status = el('p', { className: 'skill-status hint', role: 'status' });
+  const input = el('input', { className: 'input', type: 'text', placeholder: 'e.g. Python, CAD, public speaking', ariaLabel: 'Add a skill', maxLength: 80 });
+  const add = el('button', { type: 'button', className: 'btn' }, icon(ICONS.plus, 12), 'Add skill');
+  const render = () => {
+    list.replaceChildren(...(draft.skills.length ? draft.skills.map((skill, i) => {
+      const remove = el('button', { type: 'button', className: 'skill-x', textContent: '×', ariaLabel: `Remove ${skill}` });
+      remove.onclick = () => {
+        draft.skills = draft.skills.filter((_s, j) => j !== i);
+        render(); sync(); announce(`${skill} removed. Save to keep the change.`);
+        (list.querySelectorAll('.skill-x')[Math.min(i, draft.skills.length - 1)] ?? input).focus();
+      };
+      return el('li', { className: 'skill' }, el('span', { textContent: skill }), remove);
+    }) : [el('li', { className: 'items-empty', textContent: 'No skills yet. Add a few, or set up from your CV above.' })]));
+  };
+  const commit = () => {
+    const have = new Set(draft.skills.map((s) => s.toLowerCase()));
+    const next = input.value.split(',').map((s) => s.trim()).filter((s) => s && !have.has(s.toLowerCase()) && have.add(s.toLowerCase()));
+    input.value = '';
+    if (!next.length) return;
+    draft.skills = [...draft.skills, ...next];
+    render(); sync(); announce(`${next.join(', ')} added. Save to keep the change.`);
+  };
+  add.onclick = () => { commit(); input.focus(); };
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } };
+  render();
+  return panel('pro-skills', 'Skills', 'Tools, languages and strengths Handoff can mention. Separate several with commas.',
+    list, el('div', { className: 'skill-add' }, input, add), status);
 }
 
 /* ---------- sample profile ---------- */
@@ -259,13 +359,14 @@ function basicsPanel(sync) {
 
 /* ---------- education and experience ---------- */
 
-const monthLabel = (ym, empty = 'Present') => {
-  if (!ym) return empty;
-  const [y, m] = String(ym).split('-').map(Number);
-  if (!y || !m) return ym;
-  return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
+const PARTIAL_DATE = /^\d{4}(-\d{2})?$/;
+/** True when end is before start, comparing at the coarser precision of the two. */
+const endsEarly = (start, end) => {
+  if (!start || !end) return false;
+  const n = Math.min(start.length, end.length);
+  return end.slice(0, n) < start.slice(0, n);
 };
-const range = (start, end, empty) => [start && monthLabel(start), monthLabel(end, empty)].filter(Boolean).join(' – ');
+const DATE_FORMAT = 'Use a year (2025) or year and month (2025-06).';
 
 const EXPERIENCE = {
   key: 'experiences', id: 'pro-exp', title: 'Experience', noun: 'experience',
@@ -273,7 +374,7 @@ const EXPERIENCE = {
   empty: 'No experience yet. Add internships, projects, research or clubs, or use Fill with AI to read them from your CV.',
   keyOf: (x) => x.id,
   blank: () => ({ id: uid('exp'), title: '', org: '', start: '', end: null, summary: '' }),
-  view: (x) => [x.title, [x.org, range(x.start, x.end)].filter(Boolean).join(' · '), x.summary],
+  view: (x) => [x.title, [x.org, dateRange(x.start, x.end)].filter(Boolean).join(' · '), x.summary],
   fields: (v) => {
     const f = {
       title: field('Title', text(v.title), { hint: 'e.g. Software Engineering Intern' }),
@@ -284,11 +385,14 @@ const EXPERIENCE = {
     return f;
   },
   read: (v, f) => ({ ...v, title: val(f.title), org: val(f.org), start: val(f.start), end: endOf(f), summary: val(f.summary) }),
+  // Imported entries may have year-only or blank dates; entries typed here need months.
   check: (next, f) => ({
     title: next.title ? null : 'Add a title.',
-    start: /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
-    end: !f.present.checked && !val(f.end) ? 'Pick an end month, or tick “I still do this”.'
-      : next.end && next.end < next.start ? 'The end can’t be before the start.' : null,
+    start: f.loose ? (!next.start || PARTIAL_DATE.test(next.start) ? null : DATE_FORMAT)
+      : /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
+    end: !f.loose && !f.present.checked && !val(f.end) ? 'Pick an end month, or tick “I still do this”.'
+      : next.end && !PARTIAL_DATE.test(next.end) ? DATE_FORMAT
+        : endsEarly(next.start, next.end) ? 'The end can’t be before the start.' : null,
   }),
 };
 
@@ -298,7 +402,7 @@ const EDUCATION = {
   empty: 'No education yet. Add your college or program.',
   keyOf: (_x, i) => i,
   blank: () => ({ school: '', degree: '', field: '', start: '', end: null }),
-  view: (x) => [x.school, [[x.degree, x.field].filter(Boolean).join(', '), range(x.start, x.end, 'Present')].filter(Boolean).join(' · ')],
+  view: (x) => [x.school, [[x.degree, x.field].filter(Boolean).join(', '), dateRange(x.start, x.end)].filter(Boolean).join(' · ')],
   fields: (v) => {
     const f = {
       school: field('School', text(v.school, { autocomplete: 'organization' }), { wide: true }),
@@ -311,24 +415,29 @@ const EDUCATION = {
   read: (v, f) => ({ ...v, school: val(f.school), degree: val(f.degree), field: val(f.field), start: val(f.start), end: endOf(f) }),
   check: (next) => ({
     school: next.school ? null : 'Add the school.',
-    start: !next.start || /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
-    end: next.end && next.start && next.end < next.start ? 'The end can’t be before the start.' : null,
+    start: !next.start || PARTIAL_DATE.test(next.start) ? null : DATE_FORMAT,
+    end: next.end && !PARTIAL_DATE.test(next.end) ? DATE_FORMAT : endsEarly(next.start, next.end) ? 'The end can’t be before the start.' : null,
   }),
 };
 
 const val = (node) => node.querySelector('input, textarea').value.trim();
-const endOf = (f) => (f.present.checked ? null : val(f.end) || null);
+const endOf = (f) => (f.present.checked ? null : val(f.end));
 
 function monthRange(v, presentLabel, endLabel = 'Ended') {
-  const start = el('input', { className: 'input', type: 'month', value: v.start ?? '' });
-  const end = el('input', { className: 'input', type: 'month', value: v.end ?? '' });
-  const present = el('input', { type: 'checkbox', checked: Boolean(v.start) && v.end === null });
+  // A month input silently empties "2025", so partial or missing dates on saved entries use text.
+  const saved = Boolean(v.title || v.school);
+  const loose = saved && [v.start, v.end].some((d) => d !== null && !/^\d{4}-\d{2}$/.test(d ?? ''));
+  const props = loose ? { type: 'text', placeholder: 'YYYY or YYYY-MM', inputMode: 'numeric' } : { type: 'month' };
+  const start = el('input', { className: 'input', ...props, value: v.start ?? '' });
+  const end = el('input', { className: 'input', ...props, value: v.end ?? '' });
+  const present = el('input', { type: 'checkbox', checked: v.end === null && (saved || Boolean(v.start)) });
   end.disabled = present.checked;
   present.onchange = () => { end.disabled = present.checked; if (present.checked) end.value = ''; };
   return {
     start: field('Started', start),
     end: field(endLabel, el('div', { className: 'stack' }, end, el('label', { className: 'check inline' }, present, el('span', { textContent: presentLabel }))), { target: end }),
     present,
+    loose,
   };
 }
 
@@ -383,7 +492,7 @@ function entriesPanel(spec, sync, { action } = {}) {
       list.children[x ? i : 0]?.querySelector('button')?.focus();
     };
     const node = el('li', { className: 'item exp-form' },
-      el('div', { className: 'form-grid' }, Object.entries(f).filter(([k]) => k !== 'present').map(([, n]) => n)),
+      el('div', { className: 'form-grid' }, Object.entries(f).filter(([k]) => k !== 'present' && k !== 'loose').map(([, n]) => n)),
       el('div', { className: 'item-actions end' }, cancel, done));
     node.onkeydown = (e) => {
       if (e.key === 'Escape') { e.preventDefault(); cancel.click(); }
