@@ -1,4 +1,5 @@
 import { addAbortListener } from "node:events";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { config } from "../config.js";
@@ -22,7 +23,29 @@ export function validTarget(source: Source) {
   return isBoard(source) ? slug.safeParse(source.target).success : isAllowedUrl(source.target);
 }
 
+const boardFile = z.object({ boards: z.array(z.object({
+  id: slug, name: z.string(), kind: z.enum(["greenhouse", "lever", "ashby"]), target: slug, url,
+})) });
+
+/** Verified public boards from fixtures/job-boards.json (snapshot), all disabled by default. */
+function verifiedBoards(skip: Set<string>): Source[] {
+  let boards: z.infer<typeof boardFile>["boards"] = [];
+  try {
+    boards = boardFile.parse(JSON.parse(readFileSync("fixtures/job-boards.json", "utf8"))).boards;
+  } catch {
+    return [];
+  }
+  return boards.filter(board => !skip.has(board.id) && !skip.has(`${board.kind}:${board.target}`)).map(board => ({
+    ...board, builtin: true, enabled: false, keywords: ["intern", "new grad", "software"],
+  }));
+}
+
 export function configuredSources(): Source[] {
+  const core = coreSources();
+  return [...core, ...verifiedBoards(new Set(core.flatMap(source => [source.id, `${source.kind}:${source.target}`])))];
+}
+
+function coreSources(): Source[] {
   return [
     ["triangle-youth-ai", "Triangle College AI Fellowship", "mock", config.portal1Url, config.portal1Url],
     ["trap-portal", "Trap Portal", "mock", config.portal2Url, config.portal2Url],

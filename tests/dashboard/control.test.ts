@@ -321,3 +321,12 @@ test("reports a clear reason if keyless search is unavailable", async () => {
   expect(recovered.searchAvailable).toBe(true);
   expect(recovered).not.toHaveProperty("searchReason");
 });
+
+test("ships the verified job boards as disabled builtin sources", async () => {
+  const { http } = await setup();
+  const sources = (await http.get("/api/sources").expect(200)).body as { id: string; kind: string; enabled: boolean; builtin: boolean }[];
+  const boards = sources.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind));
+  expect(boards.length).toBeGreaterThan(100);
+  expect(new Set(sources.map(source => source.id)).size).toBe(sources.length);
+  expect(boards.every(board => board.builtin && !board.enabled)).toBe(true);
+});
