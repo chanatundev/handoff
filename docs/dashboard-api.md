@@ -16,8 +16,8 @@ with the orchestrator's approval.
   Missing/wrong token → 403 `{ "error": "forbidden" }`.
 - Errors: non-2xx with `{ "error": string, "details"?: unknown }`.
   Validation errors are 400.
-- Handoff never submits, pays, signs, or gives consent. There is no "submit"
-  stage and no setting can add one. The policy gate is unchanged.
+- Handoff never pays, signs, or gives consent. Submitting requires user
+  approval (see v5 below); the policy gate is unchanged.
 
 ## Types
 

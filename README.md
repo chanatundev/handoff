@@ -9,7 +9,7 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 1. **Find & Extract (`find_opportunities`)**: Opens a configured opportunity portal in Playwright, snapshots the page, and extracts structured metadata (`Opportunity`) with verbatim `source_quote`s.
 2. **Deterministic Eligibility & Trap Checks (`check_eligibility`)**: Verifies age, grade, state, fee, minor status, and parent-consent rules in code against the sandbox student profile ([`fixtures/profile.json`](fixtures/profile.json)). Flags prompt injections, conflicting deadlines, hidden fees, and off-domain redirects as `anomalies` and sets `eligibility: "unsure"`.
 3. **Multi-Page Form Fill (`fill_form`)**: Maps form controls to `fixtures/profile.json` and `fixtures/sample-resume.pdf`, validates every selector and value in code, and advances only through `Next` / `Continue` controls with a trusted route and form schema.
-4. **Submission & Handoff (`prepare_handoff`)**. Completes eligible applications when automatic submission is enabled and the code-enforced checks pass. The card shows what happened and any steps that need human input. [Safety policy](SAFETY.md)
+4. **Submission & Handoff (`prepare_handoff`)**. Stops at "Ready to submit". Nothing is submitted until you approve it (one click, or **Submit all ready**), and the code-enforced checks still apply. Pay, sign and consent are always blocked. The card shows what happened and any steps that need human input. [Safety policy](SAFETY.md)
 
 ## Prerequisites
 
