@@ -1,7 +1,7 @@
 // Models, settings, sources and schedule: loaded once, shared by the
 // New run dialog, the Settings page and the autonomous-mode strip.
 import {
-  api, el, icon, ICONS, problem, STAGES, STAGE_LABEL, backendLabel, sentence, cloneJson,
+  api, el, icon, ICONS, problem, STAGES, STAGE_LABEL, backendLabel, sentence, cloneJson, ago,
 } from './ui.js';
 
 export const config = {
@@ -149,9 +149,46 @@ export function stageRow(stage, value, onChange, { prefix = 'stage' } = {}) {
 /** The fixed last row: the human step no setting can hand to the agent. */
 export function humanRow() {
   return el('div', { className: 'stage-row stage-human' },
-    el('span', { className: 'stage-name', textContent: 'Submit, pay, sign, consent' }),
+    el('span', { className: 'stage-name', textContent: 'Pay, sign, consent' }),
     el('span', { className: 'stage-you' }, icon(ICONS.lock),
-      el('span', {}, el('b', { textContent: 'You' }), ', from the Handoff Card. Handoff never does this step.')));
+      el('span', {}, el('b', { textContent: 'You' }), '. Fixed in code; no setting hands these to Handoff.')));
+}
+
+/** Whether runs may submit and send email on their own (v4 `autoSubmit`, default on). */
+export const autoSubmitOn = () => config.settings?.autoSubmit !== false;
+
+/* ---------- sources ---------- */
+
+export const SOURCE_KIND = { mock: 'Demo', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', url: 'Job URL' };
+
+export function kindChip(kind) {
+  const node = el('span', { className: 'src-kind', textContent: SOURCE_KIND[kind] ?? sentence(kind ?? 'Source') });
+  node.dataset.kind = kind ?? '';
+  return node;
+}
+
+/** Enabled sources (a v3 server has no `enabled` field: every source counts). */
+export const enabledSources = () => (config.sources ?? []).filter((s) => s.enabled !== false);
+
+export const keywordsText = (source) => (source.keywords?.length ? source.keywords.join(', ') : 'all postings');
+
+const postingsCache = new Map(); // source id -> Promise<postings[]>
+export function loadPostings(id, force = false) {
+  if (force) postingsCache.delete(id);
+  if (!postingsCache.has(id)) {
+    const request = api(`/api/sources/${encodeURIComponent(id)}/postings`, { timeout: 20000 })
+      .then((r) => (Array.isArray(r?.postings) ? r.postings : []));
+    request.catch(() => postingsCache.delete(id));
+    postingsCache.set(id, request);
+  }
+  return postingsCache.get(id);
+}
+export const forgetPostings = (id) => postingsCache.delete(id);
+
+/** One posting as a line: title, then location · updated. */
+export function postingLine(p) {
+  return [el('b', { textContent: p.title || 'Untitled posting' }),
+    el('small', { textContent: [p.location, p.updatedAt && `updated ${ago(p.updatedAt)}`].filter(Boolean).join(' · ') || ' ' })];
 }
 
 /** Unavailable backends and why, under a model list. */
@@ -176,7 +213,9 @@ export function sourceChecks(sources, picked, onChange) {
     box.onchange = onChange;
     boxes.push(box);
     return el('label', { className: 'check' }, box,
-      el('span', {}, el('b', { textContent: source.name }), el('small', { textContent: source.url })));
+      el('span', { className: 'check-text' },
+        el('b', {}, source.name, source.kind && kindChip(source.kind)),
+        el('small', { textContent: source.kind ? `Keywords: ${keywordsText(source)}` : source.url })));
   }));
   return { list, boxes };
 }

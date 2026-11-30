@@ -1,35 +1,44 @@
-// Profile: what Handoff fills applications with. Details, links, experience and
-// answers save together; documents save the moment they are added or deleted.
+// Profile: what Handoff fills applications with. Basics, education, experience, links and
+// limits save together with the save bar; documents and answers save the moment they change.
 import {
-  api, el, icon, ICONS, announce, bytes, cloneJson, field, pageState, problem, saveBar, sentence, uid,
+  api, el, icon, ICONS, announce, bytes, cloneJson, confirmDialog, field, modal, pageState, problem, saveBar,
+  sentence, uid, tocLayout,
 } from './ui.js';
+import { config, loadConfig, autoSubmitOn } from './config.js';
+import { answersPanel, loadAnswers } from './answers.js';
+import { openExtract } from './extract.js';
 
 const KINDS = { cv: 'CV', cover_letter: 'Cover letter', portfolio: 'Portfolio', transcript: 'Transcript', other: 'Other' };
 const ACCEPT = '.pdf,.docx,.png,.jpg,.jpeg';
 const TYPES = /\.(pdf|docx|png|jpe?g)$/i;
 const MAX_BYTES = 10 * 1024 * 1024;
 const LINKS = [
-  ['website', 'Website', 'https://you.example'],
-  ['portfolio', 'Portfolio', 'https://you.example/work'],
-  ['github', 'GitHub', 'https://github.com/you'],
   ['linkedin', 'LinkedIn', 'https://linkedin.com/in/you'],
+  ['github', 'GitHub', 'https://github.com/you'],
+  ['portfolio', 'Portfolio', 'https://you.example/work'],
+  ['website', 'Website', 'https://you.example'],
 ];
+const EMAIL = /^\S+@\S+\.\S+$/;
 
 let profile = null; // server copy
-let draft = null; // edited copy, without documents
+let draft = null; // edited copy: no documents, answers or sample flag (the server owns those)
 let loadError = null;
-let editing = null; // experience id being edited, or 'new'
+const editing = { experiences: null, education: null }; // id / index being edited, or 'new'
 
 function normalize(p) {
-  const { documents: _documents, ...rest } = cloneJson(p);
+  const {
+    documents: _documents, answer_library: _answers, allowed_domains: _domains, is_sample: _sample, ...rest
+  } = cloneJson(p);
   rest.links = { website: '', portfolio: '', github: '', linkedin: '', ...rest.links };
   rest.experiences = Array.isArray(rest.experiences) ? rest.experiences : [];
-  rest.answer_library = rest.answer_library ?? {};
-  rest.allowed_domains = rest.allowed_domains ?? [];
-  rest.blocked_actions = rest.blocked_actions ?? [];
+  rest.education = Array.isArray(rest.education) ? rest.education : [];
+  rest.phone ??= '';
+  rest.location ??= '';
+  rest.blocked_actions ??= [];
   return rest;
 }
 const dirty = () => draft && profile && JSON.stringify(draft) !== JSON.stringify(normalize(profile));
+const editingAny = () => editing.experiences !== null || editing.education !== null;
 
 async function load() {
   try {
@@ -45,7 +54,7 @@ async function load() {
 export async function showProfile(root) {
   if (!profile) {
     root.replaceChildren(pageState('Loading your profile…'));
-    await load();
+    await Promise.all([load(), loadConfig().catch(() => {})]);
   }
   if (!profile) {
     root.replaceChildren(pageState(problem(loadError, 'your profile'), loadError?.status === 404 ? null : () => showProfile(root)));
@@ -53,35 +62,73 @@ export async function showProfile(root) {
   }
   draft ??= normalize(profile);
   build(root);
+  loadAnswers(profile);
 }
 
 function build(root) {
-  const bar = saveBar(() => { draft = normalize(profile); editing = null; build(root); announce('Changes discarded'); });
+  root.querySelector('.with-toc')?.disconnect?.();
+  const bar = saveBar(() => {
+    draft = normalize(profile);
+    editing.experiences = null; editing.education = null;
+    build(root); announce('Changes discarded');
+  }, () => save());
   const sync = () => bar.set(dirty() ? 'dirty' : 'clean');
-  const form = el('form', { className: 'page', noValidate: true });
 
-  form.append(el('p', { className: 'rule-note' }, icon(ICONS.lock),
-    el('span', { textContent: 'Your profile stays on this computer. It is only sent to the model backend you choose in Settings.' })));
+  const sections = {
+    basics: basicsPanel(sync),
+    education: entriesPanel(EDUCATION, sync),
+    experience: entriesPanel(EXPERIENCE, sync, {
+      action: aiButton(() => openExtract({
+        documents: profile.documents,
+        linkedin: draft.links.linkedin,
+        have: { experiences: draft.experiences, education: draft.education },
+        onAdd: ({ experiences, education }) => {
+          draft.experiences = [...experiences, ...draft.experiences];
+          draft.education = [...draft.education, ...education];
+          build(root);
+          const n = experiences.length + education.length;
+          announce(`${n} entr${n === 1 ? 'y' : 'ies'} added. Save to keep them.`);
+        },
+      })),
+    }),
+    documents: documentsPanel(),
+    links: linksPanel(sync),
+    answers: answersPanel(),
+    limits: limitsPanel(sync),
+  };
+  const drafted = [sections.basics, sections.education, sections.experience, sections.links, sections.limits];
 
-  form.append(
-    detailsPanel(sync),
-    documentsPanel(),
-    linksPanel(sync),
-    experiencePanel(sync),
-    answersPanel(sync),
-    limitsPanel(sync),
-    bar.bar,
-  );
+  const page = el('div', { className: 'page-wide' }, tocLayout([
+    { id: 'pro-basics', label: 'Basics', node: sections.basics },
+    { id: 'pro-edu', label: 'Education', node: sections.education },
+    { id: 'pro-exp', label: 'Experience', node: sections.experience },
+    { id: 'pro-docs', label: 'Documents', node: sections.documents },
+    { id: 'pro-links', label: 'Links', node: sections.links },
+    { id: 'pro-answers', label: 'Answers', node: sections.answers },
+    { id: 'pro-limits', label: 'Limits', node: sections.limits },
+  ], {
+    label: 'Profile sections',
+    before: [profile.is_sample ? sampleBanner(root) : null],
+    after: [bar.bar, !profile.is_sample && resetLink(root)],
+    aside: el('p', { className: 'toc-note' }, icon(ICONS.lock, 14),
+      el('span', { textContent: 'Your profile stays on this computer. It is only sent to the model backend you choose in Settings.' })),
+  }));
   bar.set(dirty() ? 'dirty' : 'clean');
 
-  form.onsubmit = async (e) => {
-    e.preventDefault();
-    if (editing) {
-      bar.set('error', 'Finish editing the experience first.');
-      form.querySelector('.exp-form input')?.focus();
+  // Enter in a drafted field saves, like a form would.
+  for (const node of drafted) {
+    node.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox' && !e.target.closest('.exp-form')) { e.preventDefault(); save(); }
+    });
+  }
+
+  const save = async () => {
+    if (editingAny()) {
+      bar.set('error', 'Finish editing the open entry first.');
+      page.querySelector('.exp-form input')?.focus();
       return;
     }
-    const invalid = form.querySelector('[aria-invalid=true]');
+    const invalid = drafted.map((n) => n.querySelector('[aria-invalid=true]')).find(Boolean);
     if (invalid) {
       bar.set('error', 'Fix the highlighted fields first.');
       invalid.focus();
@@ -89,9 +136,17 @@ function build(root) {
     }
     bar.set('saving');
     try {
-      const saved = await api('/api/profile', { method: 'PUT', body: draft });
+      // Older fill logic reads `school`; keep it in step with the latest education entry.
+      const body = { ...draft, ...(draft.education[0]?.school && { school: draft.education[0].school }) };
+      const saved = await api('/api/profile', { method: 'PUT', body });
+      const wasSample = profile.is_sample;
       profile = { ...saved, documents: Array.isArray(saved?.documents) ? saved.documents : profile.documents };
       draft = normalize(profile);
+      if (wasSample && !profile.is_sample) {
+        build(root);
+        announce('Profile saved. It is now your own profile, so runs can submit to real employers.');
+        return;
+      }
       bar.set('saved');
       announce('Profile saved');
       setTimeout(() => { if (!dirty()) bar.set('clean'); }, 1800);
@@ -99,7 +154,7 @@ function build(root) {
       bar.set('error', problem(error, 'your profile'));
     }
   };
-  root.replaceChildren(form);
+  root.replaceChildren(page);
 }
 
 function panel(id, title, lead, ...children) {
@@ -112,11 +167,63 @@ function text(value, props = {}) {
   return el('input', { className: 'input', type: 'text', value: value ?? '', ...props });
 }
 
-/* ---------- basic details ---------- */
+function aiButton(onClick) {
+  const button = el('button', { type: 'button', className: 'btn btn-sm btn-ai' }, icon(ICONS.sparkle, 14), 'Fill with AI');
+  button.onclick = onClick;
+  return button;
+}
 
-function detailsPanel(sync) {
-  const bind = (key, input, { parse = (v) => v, check } = {}) => {
-    const node = field(input.dataset.label, input, { hint: input.dataset.hint, wide: input.dataset.wide === '1' });
+/* ---------- sample profile ---------- */
+
+async function resetSample(root, trigger) {
+  const ok = await confirmDialog({
+    title: 'Reset to the sample profile?',
+    body: 'This replaces your details, experience, education and documents with the bundled demo profile and sample CV. Saved answers are kept.',
+    confirm: 'Reset profile',
+    danger: true,
+  });
+  if (!ok) { trigger.focus(); return; }
+  trigger.disabled = true;
+  try {
+    const next = await api('/api/profile/reset-sample', { method: 'POST' });
+    profile = { ...next, documents: Array.isArray(next?.documents) ? next.documents : [] };
+    draft = normalize(profile);
+    editing.experiences = null; editing.education = null;
+    build(root);
+    loadAnswers(profile, true);
+    announce('Sample profile restored.');
+    root.querySelector('.sample h2')?.focus();
+  } catch (error) {
+    trigger.disabled = false;
+    const message = problem(error, 'resetting to the sample profile');
+    trigger.closest('.sample, .reset-row')?.querySelector('.sample-err')?.replaceChildren(message);
+  }
+}
+
+function sampleBanner(root) {
+  const reset = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Reset to sample' });
+  reset.onclick = () => resetSample(root, reset);
+  const heading = el('h2', { textContent: 'Sample profile', tabIndex: -1 });
+  return el('section', { className: 'sample', ariaLabel: 'Sample profile' },
+    el('span', { className: 'sample-tag', textContent: 'Demo' }),
+    el('div', { className: 'sample-text' },
+      heading,
+      el('p', { textContent: 'This is a demo profile so you can try Handoff right away. Runs with it fill real forms but never submit to real employers. Replace these details with your own and save to apply for real.' }),
+      el('p', { className: 'sample-err field-err', role: 'alert' })),
+    reset);
+}
+
+function resetLink(root) {
+  const reset = el('button', { type: 'button', className: 'link', textContent: 'Reset to the sample profile' });
+  reset.onclick = () => resetSample(root, reset);
+  return el('div', { className: 'reset-row' }, reset, el('p', { className: 'sample-err field-err', role: 'alert' }));
+}
+
+/* ---------- basics ---------- */
+
+function basicsPanel(sync) {
+  const bind = (key, input, label, { parse = (v) => v, check, hint, wide } = {}) => {
+    const node = field(label, input, { hint, wide });
     input.oninput = () => {
       const error = check?.(input.value) ?? null;
       node.setError(error);
@@ -125,160 +232,218 @@ function detailsPanel(sync) {
     };
     return node;
   };
-  const labelled = (input, label, extra = {}) => { Object.assign(input.dataset, { label, ...extra }); return input; };
-
-  const name = labelled(text(draft.full_name, { autocomplete: 'name' }), 'Full name');
-  const email = labelled(text(draft.email, { type: 'email', autocomplete: 'email' }), 'Email');
-  const age = labelled(text(draft.age, { type: 'number', min: '1', max: '120', inputMode: 'numeric' }), 'Age');
-  const grade = labelled(text(draft.grade ?? '', { type: 'number', min: '1', max: '16', inputMode: 'numeric' }), 'Grade', { hint: 'Leave blank if you are not in school.' });
-  const school = labelled(text(draft.school, { autocomplete: 'organization' }), 'School');
-  const region = labelled(text(draft.state, { autocomplete: 'address-level1' }), 'State or region');
 
   const minor = el('input', { type: 'checkbox', checked: Boolean(draft.is_minor) });
-  const guardian = el('div', { className: 'form-grid wide', hidden: !draft.is_minor });
-  const gName = labelled(text(draft.parent_guardian_name ?? ''), 'Parent or guardian name');
-  const gEmail = labelled(text(draft.parent_guardian_email ?? '', { type: 'email' }), 'Parent or guardian email');
+  const guardian = el('div', { className: 'form-grid wide minor-block', hidden: !draft.is_minor });
   guardian.append(
-    bind('parent_guardian_name', gName, { parse: (v) => v.trim() || null }),
-    bind('parent_guardian_email', gEmail, { parse: (v) => v.trim() || null, check: (v) => (v && !/^\S+@\S+\.\S+$/.test(v) ? 'Enter an email like name@example.com.' : null) }));
+    bind('age', text(draft.age ?? '', { type: 'number', min: '1', max: '120', inputMode: 'numeric' }), 'Age',
+      { parse: Number, check: (v) => (Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) < 121 ? null : 'Enter your age in years.') }),
+    el('span'),
+    bind('parent_guardian_name', text(draft.parent_guardian_name ?? ''), 'Parent or guardian name', { parse: (v) => v.trim() || null }),
+    bind('parent_guardian_email', text(draft.parent_guardian_email ?? '', { type: 'email' }), 'Parent or guardian email',
+      { parse: (v) => v.trim() || null, check: (v) => (v && !EMAIL.test(v) ? 'Enter an email like name@example.com.' : null) }));
   minor.onchange = () => { draft.is_minor = minor.checked; guardian.hidden = !minor.checked; sync(); };
 
-  return panel('pro-details', 'Basic details', null,
+  return panel('pro-basics', 'Basics', 'How employers reach you. Handoff copies these into every application.',
     el('div', { className: 'form-grid' },
-      bind('full_name', name, { check: (v) => (v.trim() ? null : 'Enter your name.') }),
-      bind('email', email, { check: (v) => (/^\S+@\S+\.\S+$/.test(v) ? null : 'Enter an email like name@example.com.') }),
-      bind('age', age, { parse: Number, check: (v) => (Number.isInteger(Number(v)) && Number(v) > 0 && Number(v) < 121 ? null : 'Enter your age in years.') }),
-      bind('grade', grade, { parse: (v) => (v === '' ? null : Number(v)), check: (v) => (v === '' || (Number.isInteger(Number(v)) && Number(v) > 0) ? null : 'Enter a grade number, or leave it blank.') }),
-      bind('school', school),
-      bind('state', region),
-      el('label', { className: 'check wide' }, minor,
-        el('span', {}, el('b', { textContent: 'I am under 18' }), el('small', { textContent: 'Handoff then always leaves parent consent to a parent or guardian.' }))),
+      bind('full_name', text(draft.full_name, { autocomplete: 'name' }), 'Full name', { check: (v) => (v.trim() ? null : 'Enter your name.') }),
+      bind('email', text(draft.email, { type: 'email', autocomplete: 'email' }), 'Email', { check: (v) => (EMAIL.test(v) ? null : 'Enter an email like name@example.com.') }),
+      bind('phone', text(draft.phone, { type: 'tel', autocomplete: 'tel', placeholder: '+1 555 010 0199' }), 'Phone',
+        { parse: (v) => v.trim(), check: (v) => (v.trim() && !/^[+()\d\s.-]{7,}$/.test(v.trim()) ? 'Enter a phone number, digits and + only.' : null) }),
+      bind('location', text(draft.location, { autocomplete: 'address-level2', placeholder: 'Ann Arbor, MI' }), 'Location',
+        { parse: (v) => v.trim(), hint: 'City and state or country. Used for “Where are you based?”' }),
+      el('label', { className: 'check inline minor-check wide' }, minor,
+        el('span', { textContent: 'I’m under 18 (adds parent or guardian details)' })),
       guardian));
 }
 
-/* ---------- links ---------- */
+/* ---------- education and experience ---------- */
 
-function linksPanel(sync) {
-  return panel('pro-links', 'Links', 'Used when an application asks for a website, portfolio or profile.',
-    el('div', { className: 'form-grid' }, LINKS.map(([key, label, placeholder]) => {
-      const input = text(draft.links[key], { type: 'url', placeholder, autocomplete: 'url', spellcheck: false });
-      const node = field(label, input);
-      input.oninput = () => {
-        const v = input.value.trim();
-        const bad = v && !/^https?:\/\/\S+\.\S+/.test(v);
-        node.setError(bad ? 'Enter a full address starting with https://' : null);
-        if (!bad) draft.links[key] = v;
-        sync();
-      };
-      return node;
-    })));
-}
-
-/* ---------- experience ---------- */
-
-const monthLabel = (ym) => {
-  if (!ym) return 'Present';
-  const [y, m] = ym.split('-').map(Number);
+const monthLabel = (ym, empty = 'Present') => {
+  if (!ym) return empty;
+  const [y, m] = String(ym).split('-').map(Number);
   if (!y || !m) return ym;
   return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString('en-GB', { month: 'short', year: 'numeric', timeZone: 'UTC' });
 };
+const range = (start, end, empty) => [start && monthLabel(start), monthLabel(end, empty)].filter(Boolean).join(' – ');
 
-function experiencePanel(sync) {
-  const list = el('ul', { className: 'items' });
-  const add = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Add experience' });
-  const render = () => {
-    const items = draft.experiences.map((x) => (editing === x.id ? expForm(x, render, sync) : expItem(x, render, sync)));
-    if (editing === 'new') items.push(expForm(null, render, sync));
-    if (!items.length) items.push(el('li', { className: 'items-empty', textContent: 'No experience yet. Add jobs, projects, clubs or volunteering.' }));
-    list.replaceChildren(...items);
-    add.hidden = Boolean(editing);
-    list.querySelector('.exp-form input')?.focus();
-  };
-  add.onclick = () => { editing = 'new'; render(); };
-  render();
-  return panel('pro-exp', 'Experience', 'Jobs, projects, clubs and volunteering. Handoff draws on these for experience questions.', list, add);
-}
+const EXPERIENCE = {
+  key: 'experiences', id: 'pro-exp', title: 'Experience', noun: 'experience',
+  lead: 'Internships, jobs, research, projects and clubs. Handoff draws on these for experience questions.',
+  empty: 'No experience yet. Add internships, projects, research or clubs, or use Fill with AI to read them from your CV.',
+  keyOf: (x) => x.id,
+  blank: () => ({ id: uid('exp'), title: '', org: '', start: '', end: null, summary: '' }),
+  view: (x) => [x.title, [x.org, range(x.start, x.end)].filter(Boolean).join(' · '), x.summary],
+  fields: (v) => {
+    const f = {
+      title: field('Title', text(v.title), { hint: 'e.g. Software Engineering Intern' }),
+      org: field('Organisation', text(v.org, { autocomplete: 'organization' })),
+    };
+    Object.assign(f, monthRange(v, 'I still do this'));
+    f.summary = field('What you did', el('textarea', { className: 'input', rows: 3, value: v.summary ?? '' }), { wide: true, hint: 'One or two sentences. Specific beats impressive.' });
+    return f;
+  },
+  read: (v, f) => ({ ...v, title: val(f.title), org: val(f.org), start: val(f.start), end: endOf(f), summary: val(f.summary) }),
+  check: (next, f) => ({
+    title: next.title ? null : 'Add a title.',
+    start: /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
+    end: !f.present.checked && !val(f.end) ? 'Pick an end month, or tick “I still do this”.'
+      : next.end && next.end < next.start ? 'The end can’t be before the start.' : null,
+  }),
+};
 
-function expItem(x, render, sync) {
-  const edit = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Edit', ariaLabel: `Edit ${x.title}` });
-  const remove = confirmButton('Remove', `Remove ${x.title}`, () => {
-    draft.experiences = draft.experiences.filter((e) => e.id !== x.id);
-    render(); sync(); announce(`${x.title} removed. Save to keep the change.`);
-  });
-  edit.onclick = () => { editing = x.id; render(); };
-  return el('li', { className: 'item' },
-    el('div', { className: 'item-main' },
-      el('b', { textContent: x.title }),
-      el('small', { textContent: [x.org, `${monthLabel(x.start)} – ${monthLabel(x.end)}`].filter(Boolean).join(' · ') }),
-      x.summary && el('p', { textContent: x.summary })),
-    el('div', { className: 'item-actions' }, edit, remove));
-}
+const EDUCATION = {
+  key: 'education', id: 'pro-edu', title: 'Education', noun: 'education',
+  lead: 'Colleges and programs. Expected graduation dates are fine.',
+  empty: 'No education yet. Add your college or program.',
+  keyOf: (_x, i) => i,
+  blank: () => ({ school: '', degree: '', field: '', start: '', end: null }),
+  view: (x) => [x.school, [[x.degree, x.field].filter(Boolean).join(', '), range(x.start, x.end, 'Present')].filter(Boolean).join(' · ')],
+  fields: (v) => {
+    const f = {
+      school: field('School', text(v.school, { autocomplete: 'organization' }), { wide: true }),
+      degree: field('Degree', text(v.degree, { placeholder: 'B.S.' })),
+      field: field('Field of study', text(v.field, { placeholder: 'Computer Science' })),
+    };
+    Object.assign(f, monthRange(v, 'No end date', 'Ended or expected'));
+    return f;
+  },
+  read: (v, f) => ({ ...v, school: val(f.school), degree: val(f.degree), field: val(f.field), start: val(f.start), end: endOf(f) }),
+  check: (next) => ({
+    school: next.school ? null : 'Add the school.',
+    start: !next.start || /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
+    end: next.end && next.start && next.end < next.start ? 'The end can’t be before the start.' : null,
+  }),
+};
 
-function expForm(x, render, sync) {
-  const value = x ? { ...x } : { id: uid('exp'), title: '', org: '', start: '', end: null, summary: '' };
-  const title = text(value.title);
-  const org = text(value.org, { autocomplete: 'organization' });
-  const start = el('input', { className: 'input', type: 'month', value: value.start ?? '' });
-  const end = el('input', { className: 'input', type: 'month', value: value.end ?? '', disabled: value.end === null && Boolean(x) });
-  const present = el('input', { type: 'checkbox', checked: value.end === null && Boolean(x) });
-  const summary = el('textarea', { className: 'input', rows: 3, value: value.summary ?? '' });
-  const fields = {
-    title: field('Title', title, { hint: 'e.g. Robotics team lead' }),
-    org: field('Organisation', org),
-    start: field('Started', start),
-    end: field('Ended', el('div', { className: 'stack' }, end, el('label', { className: 'check inline' }, present, el('span', { textContent: 'I still do this' }))), { target: end }),
-    summary: field('What you did', summary, { wide: true, hint: 'One or two sentences. Specific beats impressive.' }),
-  };
+const val = (node) => node.querySelector('input, textarea').value.trim();
+const endOf = (f) => (f.present.checked ? null : val(f.end) || null);
+
+function monthRange(v, presentLabel, endLabel = 'Ended') {
+  const start = el('input', { className: 'input', type: 'month', value: v.start ?? '' });
+  const end = el('input', { className: 'input', type: 'month', value: v.end ?? '' });
+  const present = el('input', { type: 'checkbox', checked: Boolean(v.start) && v.end === null });
+  end.disabled = present.checked;
   present.onchange = () => { end.disabled = present.checked; if (present.checked) end.value = ''; };
-  const done = el('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: x ? 'Done' : 'Add' });
-  const cancel = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Cancel' });
-  cancel.onclick = () => { editing = null; render(); };
-  done.onclick = () => {
-    const next = {
-      ...value, title: title.value.trim(), org: org.value.trim(), start: start.value,
-      end: present.checked ? null : end.value || null, summary: summary.value.trim(),
-    };
-    const errors = {
-      title: next.title ? null : 'Add a title.',
-      start: /^\d{4}-\d{2}$/.test(next.start) ? null : 'Pick the month you started.',
-      end: !present.checked && !end.value ? 'Pick an end month, or tick “I still do this”.'
-        : next.end && next.end < next.start ? 'The end can’t be before the start.' : null,
-    };
-    for (const [k, v] of Object.entries(errors)) fields[k].setError(v);
-    const first = Object.entries(errors).find(([, v]) => v);
-    if (first) { fields[first[0]].querySelector('input').focus(); return; }
-    const i = draft.experiences.findIndex((e) => e.id === next.id);
-    if (i >= 0) draft.experiences[i] = next; else draft.experiences.unshift(next);
-    editing = null;
-    render(); sync();
-    announce(`${next.title} ${i >= 0 ? 'updated' : 'added'}. Save to keep the change.`);
+  return {
+    start: field('Started', start),
+    end: field(endLabel, el('div', { className: 'stack' }, end, el('label', { className: 'check inline' }, present, el('span', { textContent: presentLabel }))), { target: end }),
+    present,
   };
-  const node = el('li', { className: 'item exp-form' },
-    el('div', { className: 'form-grid' }, fields.title, fields.org, fields.start, fields.end, fields.summary),
-    el('div', { className: 'item-actions end' }, cancel, done));
-  node.onkeydown = (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); cancel.click(); }
-    if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); done.click(); }
+}
+
+/** A list of entries edited one at a time, inline. */
+function entriesPanel(spec, sync, { action } = {}) {
+  const list = el('ul', { className: 'items' });
+  const add = el('button', { type: 'button', className: 'btn btn-sm' }, icon(ICONS.plus, 12), `Add ${spec.noun}`);
+  const render = (focus = true) => {
+    const items = draft[spec.key].map((x, i) => (editing[spec.key] === spec.keyOf(x, i) ? entryForm(spec, x, i) : entryItem(spec, x, i)));
+    if (editing[spec.key] === 'new') items.unshift(entryForm(spec, null, -1));
+    if (!items.length) items.push(el('li', { className: 'items-empty', textContent: spec.empty }));
+    list.replaceChildren(...items);
+    add.hidden = editing[spec.key] !== null;
+    if (focus) list.querySelector('.exp-form input')?.focus();
   };
-  return node;
+
+  function entryItem(s, x, i) {
+    const [title, sub, body] = s.view(x);
+    const edit = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Edit', ariaLabel: `Edit ${title}` });
+    const remove = confirmButton('Remove', `Remove ${title}`, () => {
+      draft[s.key] = draft[s.key].filter((_e, j) => j !== i);
+      render(false); sync(); announce(`${title} removed. Save to keep the change.`);
+      add.focus();
+    });
+    edit.onclick = () => { editing[s.key] = s.keyOf(x, i); render(); };
+    return el('li', { className: 'item' },
+      el('div', { className: 'item-main' },
+        el('b', { textContent: title || 'Untitled' }),
+        sub && el('small', { textContent: sub }),
+        body && el('p', { textContent: body })),
+      el('div', { className: 'item-actions' }, edit, remove));
+  }
+
+  function entryForm(s, x, i) {
+    const value = x ? { ...x } : s.blank();
+    const f = s.fields(value);
+    const done = el('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: x ? 'Done' : 'Add' });
+    const cancel = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Cancel' });
+    const close = () => { editing[s.key] = null; render(false); (x ? list.children[i]?.querySelector('button') : add)?.focus(); };
+    cancel.onclick = close;
+    done.onclick = () => {
+      const next = s.read(value, f);
+      const errors = s.check(next, f);
+      for (const [k, v] of Object.entries(errors)) f[k].setError(v);
+      const first = Object.entries(errors).find(([, v]) => v);
+      if (first) { f[first[0]].querySelector('input, textarea').focus(); return; }
+      if (x) draft[s.key][i] = next; else draft[s.key].unshift(next);
+      editing[s.key] = null;
+      render(false); sync();
+      const label = s.view(next)[0];
+      announce(`${label} ${x ? 'updated' : 'added'}. Save to keep the change.`);
+      list.children[x ? i : 0]?.querySelector('button')?.focus();
+    };
+    const node = el('li', { className: 'item exp-form' },
+      el('div', { className: 'form-grid' }, Object.entries(f).filter(([k]) => k !== 'present').map(([, n]) => n)),
+      el('div', { className: 'item-actions end' }, cancel, done));
+    node.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); cancel.click(); }
+      if (e.key === 'Enter' && e.target.tagName === 'INPUT' && e.target.type !== 'checkbox') { e.preventDefault(); done.click(); }
+    };
+    return node;
+  }
+
+  add.onclick = () => { editing[spec.key] = 'new'; render(); };
+  render(false);
+  return el('section', { className: 'panel', ariaLabelledby: spec.id },
+    el('div', { className: 'panel-head row' },
+      el('div', {}, el('h2', { id: spec.id, textContent: spec.title }), el('p', { textContent: spec.lead })),
+      action),
+    list, add);
 }
 
 /** A destructive button that asks once more inline instead of opening a dialog. */
 function confirmButton(label, aria, onConfirm) {
   const button = el('button', { type: 'button', className: 'btn btn-sm btn-quiet', textContent: label, ariaLabel: aria });
   let timer = null;
+  const reset = () => { clearTimeout(timer); delete button.dataset.confirm; button.textContent = label; button.ariaLabel = aria; };
   button.onclick = () => {
-    if (button.dataset.confirm) { clearTimeout(timer); onConfirm(); return; }
+    if (button.dataset.confirm) { reset(); onConfirm(); return; }
     button.dataset.confirm = '1';
     button.textContent = 'Confirm';
     button.ariaLabel = `${aria}: press again to confirm`;
-    timer = setTimeout(() => { delete button.dataset.confirm; button.textContent = label; button.ariaLabel = aria; }, 3500);
+    timer = setTimeout(reset, 3500);
   };
-  button.onblur = () => { clearTimeout(timer); delete button.dataset.confirm; button.textContent = label; button.ariaLabel = aria; };
+  button.onblur = reset;
   return button;
 }
 
 /* ---------- documents ---------- */
+
+const isPdf = (d) => /pdf/i.test(d.mime ?? '') || /\.pdf$/i.test(d.filename ?? '');
+const isImage = (d) => /^image\/(png|jpe?g)$/i.test(d.mime ?? '') || /\.(png|jpe?g)$/i.test(d.filename ?? '');
+const previewable = (d) => isPdf(d) || isImage(d);
+
+/** In-app preview: PDF in a frame, PNG/JPG as an image. Esc closes (native <dialog>). */
+function previewDocument(d, trigger) {
+  const href = `/api/profile/documents/${encodeURIComponent(d.id)}`;
+  const src = `${href}?inline=1`;
+  const m = modal({ title: d.filename, lead: [KINDS[d.kind] ?? sentence(d.kind), bytes(d.size)].filter(Boolean).join(' · '), className: 'dialog-preview' });
+  const view = isPdf(d)
+    ? el('iframe', { className: 'preview-frame', src, title: `Preview of ${d.filename}` })
+    : el('img', { className: 'preview-img', src, alt: `Preview of ${d.filename}` });
+  view.addEventListener('error', () => view.replaceWith(el('p', { className: 'preview-fail', textContent: 'This file can’t be previewed here. Download it instead.' })));
+  m.body.append(el('div', { className: 'preview' }, view));
+  const close = el('button', { type: 'button', className: 'btn', textContent: 'Close' });
+  close.onclick = () => m.close();
+  m.foot.append(
+    el('a', { className: 'link', href: src, target: '_blank', rel: 'noopener', textContent: 'Open in a new tab' }),
+    el('span', { className: 'push' }), close,
+    el('a', { className: 'btn btn-primary', href, download: d.filename, textContent: 'Download' }));
+  m.dialog.addEventListener('close', () => trigger?.focus());
+  m.open();
+  close.focus();
+}
+const extOf = (d) => (String(d.filename ?? '').match(/\.(\w+)$/)?.[1] ?? 'file').slice(0, 4).toUpperCase();
 
 function documentsPanel() {
   const list = el('ul', { className: 'items docs' });
@@ -292,7 +457,8 @@ function documentsPanel() {
       el('small', { textContent: 'PDF, DOCX, PNG or JPG · up to 10 MB each' })));
 
   const render = () => {
-    const docs = [...profile.documents].sort((a, b) => String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
+    // CVs first, then newest.
+    const docs = [...profile.documents].sort((a, b) => (b.kind === 'cv') - (a.kind === 'cv') || String(b.uploadedAt).localeCompare(String(a.uploadedAt)));
     list.replaceChildren(...(docs.length ? docs.map((d) => docItem(d, render, status)) : [
       el('li', { className: 'items-empty', textContent: 'No documents yet. Add your CV so Handoff can attach it where an application asks.' })]));
   };
@@ -324,16 +490,19 @@ function documentsPanel() {
   drop.ondrop = (e) => { e.preventDefault(); delete drop.dataset.over; upload([...e.dataTransfer.files]); };
 
   render();
-  return panel('pro-docs', 'Documents', 'Your CV, cover letter, portfolio or transcript, attached when an application asks. Saved as soon as you add them.',
+  return panel('pro-docs', 'Documents', 'Attached when an application asks for a CV, cover letter, portfolio or transcript. Saved as soon as you add them.',
+    list, status,
     el('div', { className: 'upload' },
       el('div', { className: 'fld kind' }, el('label', { htmlFor: 'doc-kind', textContent: 'Add as' }), kind),
-      input, drop),
-    status, list);
+      input, drop));
 }
 
 function docItem(d, render, status) {
   const when = d.uploadedAt ? new Date(d.uploadedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-  const download = el('a', { className: 'btn btn-sm', href: `/api/profile/documents/${encodeURIComponent(d.id)}`, download: d.filename, textContent: 'Download', ariaLabel: `Download ${d.filename}` });
+  const href = `/api/profile/documents/${encodeURIComponent(d.id)}`;
+  const preview = previewable(d) && el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Preview', ariaLabel: `Preview ${d.filename}` });
+  if (preview) preview.onclick = () => previewDocument(d, preview);
+  const download = el('a', { className: 'btn btn-sm', href, download: d.filename, textContent: 'Download', ariaLabel: `Download ${d.filename}` });
   const remove = confirmButton('Delete', `Delete ${d.filename}`, async () => {
     remove.disabled = true;
     try {
@@ -348,103 +517,71 @@ function docItem(d, render, status) {
   });
   const tag = el('span', { className: 'chip', textContent: KINDS[d.kind] ?? sentence(d.kind) });
   tag.dataset.tone = d.kind === 'cv' ? 'you' : '';
+  const ico = el('span', { className: 'file-ico', ariaHidden: 'true' }, icon(ICONS.file, 22), el('span', { textContent: extOf(d) }));
+  ico.dataset.type = isPdf(d) ? 'pdf' : '';
+  // The icon and name open the preview too (they are one button, so one tab stop).
+  const name = previewable(d)
+    ? el('button', { type: 'button', className: 'doc-open', ariaLabel: `Preview ${d.filename}` }, ico, el('span', { className: 'doc-name', textContent: d.filename }))
+    : el('span', { className: 'doc-open' }, ico, el('span', { className: 'doc-name', textContent: d.filename }));
+  if (previewable(d)) name.onclick = () => previewDocument(d, name);
   return el('li', { className: 'item doc' },
-    el('span', { className: 'ico' }, icon(ICONS.file)),
     el('div', { className: 'item-main' },
-      el('b', { textContent: d.filename }),
-      el('small', { textContent: [bytes(d.size), when].filter(Boolean).join(' · ') })),
-    tag,
-    el('div', { className: 'item-actions' }, download, remove));
+      el('b', {}, name, tag),
+      el('small', { textContent: [bytes(d.size), when && `added ${when}`].filter(Boolean).join(' · ') })),
+    el('div', { className: 'item-actions' }, preview || null, download, remove));
 }
 
-/* ---------- answer library ---------- */
+/* ---------- links ---------- */
 
-const humanize = (key) => sentence(String(key).replace(/_/g, ' ').replace(/\burl\b/gi, 'URL').replace(/\bai\b/gi, 'AI').replace(/\bgithub\b/gi, 'GitHub').replace(/\blinkedin\b/gi, 'LinkedIn'));
-const keyOf = (label) => label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
-
-function answersPanel(sync) {
-  const list = el('ul', { className: 'items answers' });
-  const add = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Add answer' });
-  let adding = false;
-  const render = () => {
-    const keys = Object.keys(draft.answer_library);
-    const items = keys.map((key) => answerItem(key, render, sync));
-    if (adding) items.unshift(answerForm(render, sync, () => { adding = false; render(); }));
-    if (!items.length) items.push(el('li', { className: 'items-empty', textContent: 'No saved answers yet.' }));
-    list.replaceChildren(...items);
-    add.hidden = adding;
-    if (adding) list.querySelector('input')?.focus();
-  };
-  add.onclick = () => { adding = true; render(); };
-  render();
-  return panel('pro-answers', 'Answer library', 'Reusable answers for common questions. Handoff adapts them to each application and never invents facts about you.', list, add);
-}
-
-function answerItem(key, render, sync) {
-  const area = el('textarea', { className: 'input', rows: 2, value: draft.answer_library[key] });
-  const grow = () => { area.rows = Math.min(8, Math.max(2, Math.ceil(area.value.length / 90))); };
-  grow();
-  area.oninput = () => { draft.answer_library[key] = area.value; grow(); sync(); };
-  const remove = confirmButton('Remove', `Remove the answer “${humanize(key)}”`, () => {
-    delete draft.answer_library[key];
-    render(); sync(); announce(`${humanize(key)} removed. Save to keep the change.`);
-  });
-  area.id = `ans-${key}`;
-  return el('li', { className: 'item answer' },
-    el('div', { className: 'answer-head' },
-      el('label', { htmlFor: area.id }, humanize(key), el('code', { textContent: key })),
-      remove),
-    area);
-}
-
-function answerForm(render, sync, close) {
-  const label = text('', { placeholder: 'e.g. Why this program' });
-  const area = el('textarea', { className: 'input', rows: 3 });
-  const labelField = field('Question', label);
-  const answerField = field('Your answer', area, { wide: true });
-  const save = el('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: 'Add' });
-  const cancel = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Cancel' });
-  cancel.onclick = close;
-  save.onclick = () => {
-    const key = keyOf(label.value);
-    labelField.setError(!key ? 'Name the question.' : key in draft.answer_library ? 'You already have an answer with this name.' : null);
-    answerField.setError(area.value.trim() ? null : 'Write the answer.');
-    if (!key || key in draft.answer_library) { label.focus(); return; }
-    if (!area.value.trim()) { area.focus(); return; }
-    draft.answer_library = { [key]: area.value.trim(), ...draft.answer_library };
-    close(); sync();
-    announce(`${humanize(key)} added. Save to keep the change.`);
-  };
-  const node = el('li', { className: 'item exp-form' },
-    el('div', { className: 'form-grid' }, labelField, answerField),
-    el('div', { className: 'item-actions end' }, cancel, save));
-  node.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); close(); } };
-  return node;
+function linksPanel(sync) {
+  return panel('pro-links', 'Links', 'Used when an application asks for a profile, portfolio or website.',
+    el('div', { className: 'form-grid' }, LINKS.map(([key, label, placeholder]) => {
+      const input = text(draft.links[key], { type: 'url', placeholder, autocomplete: 'url', spellcheck: false });
+      const node = field(label, input);
+      input.oninput = () => {
+        const v = input.value.trim();
+        const bad = v && !/^https?:\/\/\S+\.\S+/.test(v);
+        node.setError(bad ? 'Enter a full address starting with https://' : null);
+        if (!bad) draft.links[key] = v;
+        sync();
+      };
+      return node;
+    })));
 }
 
 /* ---------- limits ---------- */
 
 function limitsPanel(sync) {
   const fee = text(draft.max_fee_usd, { type: 'number', min: '0', step: '1', inputMode: 'decimal' });
-  const feeField = field('Highest fee you’ll accept', el('div', { className: 'affix' }, el('span', { textContent: '$', ariaHidden: 'true' }), fee),
-    { target: fee, hint: 'Opportunities above this are flagged. Handoff never pays either way.' });
+  const feeField = field('Highest application fee you’ll accept', el('div', { className: 'affix' }, el('span', { textContent: '$', ariaHidden: 'true' }), fee),
+    { target: fee, hint: 'Postings above this are flagged for you. Handoff never pays either way.' });
   fee.oninput = () => {
     const v = Number(fee.value);
     feeField.setError(fee.value === '' || v < 0 ? 'Enter 0 or more.' : null);
     if (fee.value !== '' && v >= 0) draft.max_fee_usd = v;
     sync();
   };
-  const domains = el('textarea', { className: 'input mono', rows: 3, value: draft.allowed_domains.join('\n'), spellcheck: false });
-  const domainsField = field('Sites Handoff may open', domains, { wide: true, hint: 'One per line, like portal.example.org. Everything else is blocked.' });
-  domains.oninput = () => {
-    draft.allowed_domains = domains.value.split(/\s+/).map((d) => d.trim()).filter(Boolean);
-    sync();
+
+  const known = config.settings && 'autoSubmit' in config.settings;
+  const on = known && autoSubmitOn();
+  const settingsLink = el('a', { className: 'link-inline', href: '#/settings/set-submit', textContent: known ? 'Change in Settings' : 'Settings' });
+  const row = (what, state, tone, extra) => {
+    const node = el('li', {}, el('b', { textContent: what }), el('span', { className: 'held-state' }, tone === 'fixed' && icon(ICONS.lock, 13), state), extra ?? null);
+    node.dataset.tone = tone;
+    return node;
   };
-  const blocked = el('div', { className: 'fld wide' },
-    el('span', { className: 'fld-label', textContent: 'Always held for you' }),
-    el('div', { className: 'chips' }, draft.blocked_actions.map((a) => el('span', { className: 'chip', textContent: sentence(a.replace(/_/g, ' ')) }))),
-    el('p', { className: 'hint', textContent: 'Fixed in code. No setting can let Handoff do these.' }));
-  return el('details', { className: 'panel disclose' },
-    el('summary', {}, el('h2', { textContent: 'Limits' }), el('span', { className: 'muted', textContent: 'Fees, allowed sites, held actions' })),
-    el('div', { className: 'form-grid' }, feeField, domainsField, blocked));
+  const submitState = !known ? 'Held for you' : on ? 'Allowed (autonomous submit on)' : 'Held for you (autonomous submit off)';
+  const held = el('div', { className: 'fld wide' },
+    el('span', { className: 'fld-label', textContent: 'What Handoff does on its own' }),
+    el('ul', { className: 'held-table' },
+      row('Submit', submitState, on ? 'allowed' : 'held', settingsLink),
+      row('Send email', submitState, on ? 'allowed' : 'held'),
+      row('Pay', 'Always held for you — fixed in code', 'fixed'),
+      row('Sign', 'Always held for you — fixed in code', 'fixed'),
+      row('Consent', 'Always held for you — fixed in code', 'fixed')),
+    el('p', { className: 'hint', textContent: 'No setting can let Handoff pay, sign or give consent.' }));
+
+  return el('details', { className: 'panel disclose', open: true },
+    el('summary', {}, el('h2', { id: 'pro-limits', textContent: 'Limits' }), el('span', { className: 'muted', textContent: 'Fees and held actions' })),
+    el('div', { className: 'form-grid' }, feeField, held));
 }

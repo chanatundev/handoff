@@ -2,7 +2,7 @@
 import { $, api, el, STAGES, STAGE_LABEL, announce, problem } from './ui.js';
 import {
   config, loadConfig, stageHead, stageRow, stageSummary, unavailableReason, unavailableNote, stagesCopy,
-  sourceChecks,
+  enabledSources, kindChip, keywordsText, loadPostings, postingLine, autoSubmitOn,
 } from './config.js';
 
 const dialog = () => $('newrun');
@@ -40,17 +40,22 @@ function build(form, { onStarted, onSettings }) {
 
   const head = el('div', { className: 'dlg-head' },
     el('h2', { id: 'newrun-title', textContent: 'New run' }),
-    el('p', { textContent: 'Handoff finds the opportunity, checks you’re eligible, drafts answers and fills the form. Then it stops before submit and hands you a Handoff Card.' }));
+    el('p', { textContent: autoSubmitOn()
+      ? 'Handoff finds postings, checks you’re eligible, drafts answers, fills the form and submits it. It never pays, signs or gives consent, and it stops to ask when something looks wrong.'
+      : 'Handoff finds the opportunity, checks you’re eligible, drafts answers and fills the form. Then it stops before submit and hands you a Handoff Card.' }));
 
-  // Sources
+  // Sources: the enabled ones, all ticked. Each can narrow to specific postings.
   const sourcesSet = el('fieldset', { className: 'dlg-sec' }, el('legend', { textContent: 'Sources' }));
-  let boxes = [];
-  if (config.sources?.length) {
-    const checks = sourceChecks(config.sources, [], () => update());
-    boxes = checks.boxes;
-    sourcesSet.append(checks.list);
+  const usable = enabledSources();
+  const pickers = usable.map((source) => sourcePick(source, () => update()));
+  const boxes = pickers.map((p) => p.box);
+  if (pickers.length) {
+    sourcesSet.append(el('div', { className: 'pick-list' }, pickers.map((p) => p.node)));
   } else {
-    sourcesSet.append(el('p', { className: 'hint', textContent: 'No sources are set up yet. Add one to fixtures/sources.json.' }));
+    sourcesSet.append(el('p', { className: 'hint' }, config.sources?.length ? 'Every source is turned off. ' : 'No sources are set up yet. ',
+      Object.assign(el('button', { type: 'button', className: 'link-inline', textContent: 'Manage sources in Settings' }), {
+        onclick: () => { dialog().close(); onSettings('set-sources'); },
+      }), '.'));
   }
 
   // Models: a read-only summary; the editors sit behind a disclosure.
@@ -102,10 +107,15 @@ function build(form, { onStarted, onSettings }) {
     const sources = picked();
     if (!sources.length) { error.textContent = 'Pick at least one source.'; return; }
     const override = Object.fromEntries(STAGES.filter((s) => JSON.stringify(stages[s]) !== JSON.stringify(base[s])).map((s) => [s, stages[s]]));
+    const postings = Object.fromEntries(pickers.filter((p) => p.box.checked && p.postings().length).map((p) => [p.box.value, p.postings()]));
     start.disabled = true;
     start.textContent = 'Starting…';
     try {
-      const body = { sources, ...(Object.keys(override).length && { stages: override }) };
+      const body = {
+        sources,
+        ...(Object.keys(postings).length && { postings }),
+        ...(Object.keys(override).length && { stages: override }),
+      };
       const result = await api('/api/jobs', { method: 'POST', body });
       const jobs = Array.isArray(result?.jobs) ? result.jobs : [];
       dialog().close();
@@ -122,4 +132,53 @@ function build(form, { onStarted, onSettings }) {
 
   form.replaceChildren(el('div', { className: 'dlg-body' }, head, sourcesSet, models, error), foot);
   (start.disabled ? boxes[0] : start)?.focus();
+}
+
+/**
+ * A source checkbox with an optional "Choose postings" disclosure. No postings ticked means
+ * the agent picks the best matches itself.
+ */
+function sourcePick(source, onChange) {
+  const box = el('input', { type: 'checkbox', value: source.id, checked: true });
+  box.onchange = onChange;
+  const chosen = new Set();
+  const count = el('span', { className: 'pick-count' });
+  const note = () => {
+    count.textContent = chosen.size ? `${chosen.size} chosen` : 'Handoff picks';
+  };
+  note();
+  const body = el('div', { className: 'pick-body' });
+  const details = el('details', { className: 'more pick-more' },
+    el('summary', {}, 'Choose postings', count), body);
+  details.ontoggle = async () => {
+    if (!details.open || body.dataset.loaded) return;
+    body.replaceChildren(el('p', { className: 'hint', textContent: 'Loading postings…' }));
+    try {
+      const list = await loadPostings(source.id);
+      body.dataset.loaded = '1';
+      if (!list.length) {
+        body.replaceChildren(el('p', { className: 'hint', textContent: 'No open postings match right now. Handoff will look again when the run starts.' }));
+        return;
+      }
+      body.replaceChildren(
+        el('p', { className: 'hint', textContent: `Leave all unticked and Handoff picks up to 3 of the best matches.` }),
+        el('div', { className: 'check-list postings-checks' }, list.map((p) => {
+          const pick = el('input', { type: 'checkbox', value: p.id, checked: chosen.has(p.id) });
+          pick.onchange = () => {
+            if (pick.checked) { chosen.add(p.id); box.checked = true; } else chosen.delete(p.id);
+            note(); onChange();
+          };
+          return el('label', { className: 'check' }, pick, el('span', { className: 'posting' }, ...postingLine(p)));
+        })));
+    } catch (err) {
+      body.replaceChildren(el('p', { className: 'field-err', textContent: problem(err, 'postings for this source') }));
+    }
+  };
+  const node = el('div', { className: 'pick' },
+    el('label', { className: 'check' }, box,
+      el('span', { className: 'check-text' },
+        el('b', {}, source.name, source.kind && kindChip(source.kind)),
+        el('small', { textContent: source.kind ? `Keywords: ${keywordsText(source)}` : source.url }))),
+    source.kind && details);
+  return { node, box, postings: () => [...chosen] };
 }
