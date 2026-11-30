@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, resolve } from "node:path";
 import { z } from "zod";
-import { AnswerInput, Experience, Profile, type AnswerEntry, type Profile as RunnerProfile } from "../types.js";
+import { defaultSafetyLevel, safetyLevelSchema, AnswerInput, Experience, Profile, type AnswerEntry, type Profile as RunnerProfile } from "../types.js";
 import { cliOnPath } from "../llm/client.js";
 import { efforts, stages, uniformStages, type StageModel } from "../llm/stages.js";
 
@@ -23,6 +23,7 @@ export function backends(env = process.env) {
 
 export const settingsSchema = z.strictObject({
   stages,
+  safetyLevel: safetyLevelSchema.default(defaultSafetyLevel),
   autoSubmit: z.boolean().default(false),
   maxSubmissionsPerDay: z.number().int().min(0).max(50).default(5),
   maxConcurrentRuns: z.number().int().min(1).max(4),
@@ -40,7 +41,7 @@ export function defaultSettings(): Settings {
     stages: uniformStages({
       backend: backend?.id ?? "smoke", model: backend?.models[0]?.id ?? null, effort: backend ? "low" : null,
     }),
-    autoSubmit: false, maxSubmissionsPerDay: 5, maxConcurrentRuns: 2, spendCapUsd: 0.5,
+    safetyLevel: defaultSafetyLevel, autoSubmit: false, maxSubmissionsPerDay: 5, maxConcurrentRuns: 2, spendCapUsd: 0.5,
     schedule: { enabled: false, intervalMinutes: 60, sources: [] },
   };
 }

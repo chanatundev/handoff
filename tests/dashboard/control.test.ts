@@ -472,3 +472,27 @@ test("a sparse smoke source yields no unsupported profile facts or starter answe
     });
   });
 });
+
+test("migrates safetyLevel and threads a per-job override without changing settings", async () => {
+  const { dir, http, token, run, trace } = await setup();
+  const settings = (await http.get("/api/settings").expect(200)).body;
+  expect(settings.safetyLevel).toBe("balanced");
+  const { safetyLevel: _legacy, ...legacy } = settings;
+  await writeFile(join(dir, "settings.json"), JSON.stringify({ ...legacy, settingsVersion: 5 }));
+  expect(settingsStore(dir).read().safetyLevel).toBe("balanced");
+  await http.put("/api/settings").set("X-Handoff-Token", token).send({ ...settings, safetyLevel: "strict" }).expect(200);
+  for (const level of ["autonomous", undefined]) {
+    const expected = level ?? "strict";
+    const response = await http.post("/api/jobs").set("X-Handoff-Token", token)
+      .send({ sources: ["triangle-youth-ai"], safetyLevel: level }).expect(202);
+    const id = response.body.jobs[0].runId;
+    await vi.waitFor(() => expect(run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ runId: id }), expect.anything(), expect.any(Number),
+      expect.objectContaining({ safetyLevel: expected }),
+    ));
+    expect((await trace.readRun(id))[0]).toMatchObject({ status: "running", safetyLevel: expected });
+  }
+  await http.post("/api/jobs").set("X-Handoff-Token", token)
+    .send({ sources: ["triangle-youth-ai"], safetyLevel: "invalid" }).expect(400);
+  expect((await http.get("/api/settings")).body.safetyLevel).toBe("strict");
+});

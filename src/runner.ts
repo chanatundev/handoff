@@ -34,7 +34,7 @@ export async function runSource({
   const context = { runId, source: "runner" } as const;
   const recordStatus = (status: RunStatus, error: string | null = null): Promise<void> =>
     registry.trace.write({
-      ...context, type: "RUN_STATUS", status, timestamp: new Date().toISOString(),
+      ...context, type: "RUN_STATUS", status, safetyLevel: registry.safetyLevel, timestamp: new Date().toISOString(),
       step: null, tool: null, input: null, observation: null, decision: null,
       policy_result: null, cost_usd: 0, screenshot_path: null, error,
     });

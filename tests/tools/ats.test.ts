@@ -14,6 +14,7 @@ import * as llm from "../../src/llm/index.js";
 import { uniformStages } from "../../src/llm/stages.js";
 import { runSource } from "../../src/runner.js";
 import { createToolRegistry } from "../../src/tools/index.js";
+import type { SafetyLevel } from "../../src/types.js";
 import { TraceStore } from "../../src/trace/index.js";
 
 const stages = uniformStages({ backend: "smoke", model: null, effort: null });
@@ -32,7 +33,7 @@ afterEach(async () => {
   if (dir) rmSync(dir, { recursive: true, force: true });
 });
 
-async function runFixture(html: string, options: { draft?: boolean; submissionsCap?: number } = {}) {
+async function runFixture(html: string, options: { draft?: boolean; submissionsCap?: number; safetyLevel?: SafetyLevel; assess?: boolean } = {}) {
   const methods: string[] = [];
   server = createServer((req, res) => {
     methods.push(req.method!);
@@ -51,7 +52,12 @@ async function runFixture(html: string, options: { draft?: boolean; submissionsC
   const registry = createToolRegistry({
     ...store.forRun(), trace, screenshotDir: dir,
     sources: [{ id: "example", kind: "url", name: "Example Company", target: url, url, enabled: true, builtin: false, keywords: [] }],
-    stages: options.draft ? { ...stages, draft: { backend: "claude-cli", model: null, effort: null } } : stages,
+    stages: {
+      ...stages,
+      ...(options.draft && { draft: { backend: "claude-cli", model: null, effort: null } }),
+      ...(options.assess && { eligibility: { backend: "claude-cli", model: null, effort: null } }),
+    },
+    safetyLevel: options.safetyLevel,
     saveAnswer: input => store.saveAnswer(input, undefined, "ai"), useAnswer: store.useAnswer,
     autoSubmit: options.submissionsCap !== undefined, maxSubmissionsPerDay: options.submissionsCap,
   });
@@ -259,3 +265,33 @@ test("includes Lever qualification sections in eligibility input", async () => {
   }]);
   expect((await fetchPostings(source, request))[0]?.description).toContain("Must be planning on graduating in 2028.");
 });
+
+test.each([
+  ["strict", "unsure", null, "halted_anomaly"],
+  ["balanced", "ineligible", "Graduation must be in 2034.", "halted_anomaly"],
+  ["autonomous", "ineligible", null, "handoff_ready"],
+] as const)("%s handles the eligibility verdict and its evidence", async (safetyLevel, eligibility, source_quote, expected) => {
+  const create = llm.createLlmClient;
+  const reason = "The documented graduation year differs.";
+  const complete = vi.fn(async ({ schema }) => ({
+    json: schema.parse({ eligibility, reason, source_quote }),
+    usage: { input_tokens: 1, output_tokens: 1 }, cost_usd: 0,
+  }));
+  vi.spyOn(llm, "createLlmClient").mockImplementation(options => options?.backend === "claude-cli"
+    ? Object.assign(create({ smoke: true }), { complete }) : create(options));
+  const { status, card, events, methods } = await runFixture(`
+    <p>Graduation must be in 2034.</p>
+    <form method="post" action="/apply">
+      <label for="email">Email</label><input id="email" type="email" required>
+      <button type="submit">Submit Application</button>
+    </form>`, { safetyLevel, assess: true });
+  expect(complete).toHaveBeenCalledOnce();
+  expect(status).toBe(expected);
+  expect(methods).not.toContain("POST");
+  expect(events[0]).toMatchObject({ status: "running", safetyLevel });
+  expect(card?.safetyLevel).toBe(safetyLevel);
+  if (source_quote) {
+    expect(card?.opportunity.reasons).toContainEqual({ claim: reason, source_quote });
+    expect(events).toContainEqual(expect.objectContaining({ observation: { eligibility, reason, source_quote } }));
+  }
+}, 15_000);

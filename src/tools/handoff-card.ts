@@ -68,6 +68,7 @@ export function renderHandoffCard(card: HandoffCard): string {
     `# Handoff Card — ${markdownText(opportunity.title)}`,
     "",
     `Final screenshot: ${markdownText(screenshot_path)}`,
+    ...(card.safetyLevel ? [`Safety level: ${card.safetyLevel}`] : []),
     `Total LLM cost: $${cost_usd.toFixed(6)}`,
     "",
     ...(card.submission ? [

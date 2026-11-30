@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { createGate, wrapUntrusted } from "../../src/policy/gate.js";
-import { Profile, TraceEvent } from "../../src/types.js";
+import { Profile, safetyLevelSchema, TraceEvent } from "../../src/types.js";
 import type { GateContext, ToolCall } from "../../src/types.js";
 
 const profile = Profile.parse(JSON.parse(
@@ -203,13 +203,13 @@ test("escapes delimiter lookalikes inside explicitly untrusted page data", () =>
   );
 });
 
-test.each([false, true].flatMap(autoSubmit =>
+test.each(safetyLevelSchema.options.flatMap(safetyLevel => [false, true].flatMap(autoSubmit =>
   [false, true].flatMap(is_sample =>
     ["http://localhost:4001/apply", "http://127.0.0.1:4111/apply", "https://employer.example/apply"]
-      .map(url => ({ autoSubmit, is_sample, url })))))
-("submit and send email at $url with sample=$is_sample and automatic=$autoSubmit", ({ autoSubmit, is_sample, url }) => {
+      .map(url => ({ safetyLevel, autoSubmit, is_sample, url }))))))
+("submit and send email at $url with level=$safetyLevel sample=$is_sample and automatic=$autoSubmit", ({ safetyLevel, autoSubmit, is_sample, url }) => {
   const { gate } = setup();
-  const ctx = { ...context, autoSubmit, currentUrl: url, profile: { ...profile, is_sample },
+  const ctx = { ...context, safetyLevel, autoSubmit, currentUrl: url, profile: { ...profile, is_sample },
     submission: { eligible: true, hasAnomalies: false, requiredFieldsFilled: true, applicationUrl: url,
       maxSubmissionsPerDay: 5, submissionsToday: 0, observedEmails: new Set(["jobs@example.com"]) },
   };
@@ -246,13 +246,16 @@ test.each([
 ])("fails closed for submission context %j", (patch, rule) => {
   const { gate } = setup();
   const url = "https://jobs.example.co.uk/apply";
-  const ctx: GateContext = {
+  const ctx = {
     ...context, currentUrl: url, autoSubmit: true, profile: { ...profile, is_sample: false },
     submission: { eligible: true, hasAnomalies: false, requiredFieldsFilled: true,
       applicationUrl: "https://careers.example.co.uk/posting", maxSubmissionsPerDay: 5,
       submissionsToday: 0, observedEmails: new Set(["hiring@example.co.uk"]), ...patch },
   };
-  expect(gate.check(call({ action: "submit", url }), ctx).rule).toBe(rule);
+  for (const safetyLevel of safetyLevelSchema.options) {
+    const runContext = { ...ctx, safetyLevel };
+    expect(gate.check(call({ action: "submit", url }), runContext).rule).toBe(rule);
+  }
 });
 
 test("recognizes registrable domains and restricts email recipients to the posting", () => {

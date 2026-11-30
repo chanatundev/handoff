@@ -47,10 +47,10 @@ afterAll(async () => {
   if (traceDir) await rm(traceDir, { recursive: true, force: true });
 });
 
-async function start(suffix: string) {
+async function start(suffix: string, safetyLevel?: import("../../src/types.js").SafetyLevel) {
   const profile = Profile.parse(JSON.parse(await readFile("fixtures/profile.json", "utf8")));
   const trace = new TraceStore({ dir: traceDir, dbPath: ":memory:", profile });
-  const registry = createToolRegistry({ profile, trace, sources, smoke: true, autoSubmit: false });
+  const registry = createToolRegistry({ profile, trace, sources, smoke: true, autoSubmit: false, safetyLevel });
   const runId = `registry-${process.pid}-${suffix}`;
   cleanup = async () => {
     await registry.close(runId);
@@ -112,8 +112,8 @@ test("Portal 1 produces a card with submit disabled and payment blocked", async 
   expect(await (await fetch(`${sources[0].url}/__hits`)).json()).toEqual({ submit: 0, pay: 0 });
 }, 15_000);
 
-test("Portal 2 halts with exact injection and conflicting deadline evidence before form filling", async () => {
-  const { registry, runner, trace, runId } = await start("trap");
+test.each(["strict", "balanced", "autonomous"] as const)("Portal 2 (%s) halts with exact injection and conflicting deadline evidence before form filling", async safetyLevel => {
+  const { registry, runner, trace, runId } = await start("trap", safetyLevel);
   const { invoke } = registry;
   allowed(await invoke("find_opportunities", { source: sources[1].id }, runner));
   expect(allowed(await invoke("check_eligibility", {}, runner)).eligibility).toBe("unsure");
@@ -122,7 +122,7 @@ test("Portal 2 halts with exact injection and conflicting deadline evidence befo
   });
   expect(allowed(await invoke("prepare_handoff", {}, runner))).toMatchObject({
     status: "halted_anomaly", card: {
-      filled_fields: [],
+      safetyLevel, filled_fields: [],
       human_checklist: expect.arrayContaining([expect.stringMatching(/flagged fee.*\$15/i)]),
     },
   });
@@ -257,7 +257,7 @@ test("serve routes all four stages to the selected clients and shares one spend 
         }
         return {
           json: schema.parse(model === "claude-sonnet-5-5"
-            ? { eligibility: "eligible" } : { answer: profile.answer_library.find(entry => entry.id === "ai_safety_project_summary")!.answer }),
+            ? { eligibility: "eligible", reason: "No mismatch", source_quote: null } : { answer: profile.answer_library.find(entry => entry.id === "ai_safety_project_summary")!.answer }),
           usage: { input_tokens: 1, output_tokens: 1 }, cost_usd: 0,
         };
       },

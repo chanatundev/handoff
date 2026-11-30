@@ -7,7 +7,7 @@ import { runApproval } from "../tools/approve.js";
 import { runSource } from "../runner.js";
 import { stages, type StageModels } from "../llm/stages.js";
 import { createToolRegistry } from "../tools/index.js";
-import type { TraceWriter } from "../types.js";
+import { safetyLevelSchema, type SafetyLevel, type TraceWriter } from "../types.js";
 import { createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
 import { createSearchPostings, fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget, type BoardPosting, type Posting } from "./sources.js";
 import { extractProfile, extractionInput, extractionTasks } from "./extraction.js";
@@ -22,7 +22,7 @@ export interface AgentOptions {
   backend?: typeof createLlmClient;
 }
 
-const jobsInput = z.strictObject({ sources: z.array(z.string()).min(1), stages: stages.partial().optional(), postings: z.record(z.string(), z.array(z.string().min(1)).min(1).max(3)).optional() });
+const jobsInput = z.strictObject({ sources: z.array(z.string()).min(1), safetyLevel: safetyLevelSchema.optional(), stages: stages.partial().optional(), postings: z.record(z.string(), z.array(z.string().min(1)).min(1).max(3)).optional() });
 const approvalInput = z.strictObject({ runIds: z.array(z.string().regex(/^[a-zA-Z0-9_-]+$/)).min(1).max(50) });
 const killInput = z.strictObject({ runId: z.string().regex(/^[a-zA-Z0-9_-]+$/).optional() });
 const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 + 1, files: 1, fields: 1, parts: 3 } });
@@ -35,18 +35,18 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   const store = settingsStore(dir);
   let settings = store.read();
   const profile = profileStore(dir);
-  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, postingIds, boardPostings }) => {
+  const manager = createRunManager(trace, () => settings, run ?? (async (job, signal, spendCapUsd, { autoSubmit, maxSubmissionsPerDay, safetyLevel, postingIds, boardPostings }) => {
     const { pii, ...options } = profile.forRun();
     const unredact = trace.setRunProfile?.(job.runId, options.profile, pii);
     try {
       if (job.approvalOf) return await runApproval({
         runId: job.runId, approvalOf: job.approvalOf, trace, profile: options.profile,
-        signal, spendCapUsd, maxSubmissionsPerDay: settings.maxSubmissionsPerDay,
+        signal, spendCapUsd, safetyLevel, maxSubmissionsPerDay: settings.maxSubmissionsPerDay,
       });
       const source = sources.list().find(item => item.id === job.source && item.enabled);
       if (!source) throw new Error("Source is unavailable");
       const registry = createToolRegistry({
-        ...options, sources: [source], postingIds, boardPostings, request, search, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
+        ...options, sources: [source], postingIds, boardPostings, request, search, autoSubmit, maxSubmissionsPerDay, safetyLevel, spendCapUsd, trace, stages: job.stages,
         saveAnswer: input => profile.saveAnswer(input, undefined, "ai"),
         useAnswer: profile.useAnswer,
       });
@@ -61,7 +61,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   let pendingEnqueues = new AbortController();
   const lookup = (id: string) => sources.list().find(source => source.id === id);
   async function queueSources(ids: string[], overrides: Partial<StageModels>,
-    trigger: "manual" | "schedule", postingIds?: Record<string, string[]>) {
+    trigger: "manual" | "schedule", postingIds?: Record<string, string[]>, safetyLevel?: SafetyLevel) {
     const catalog = new Map(sources.list().map(source => [source.id, source]));
     const boards = new Map<string, BoardPosting[]>();
     const skipped: { source: string; reason: string }[] = [];
@@ -96,7 +96,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
       skipped.push({ source: id, reason: "No matching postings" });
       return false;
     });
-    return { jobs: manager.enqueue(selected, overrides, trigger, postingIds, boards), skipped };
+    return { jobs: manager.enqueue(selected, overrides, trigger, postingIds, boards, safetyLevel), skipped };
   }
   const scheduler = createScheduler(() => settings, ids => {
     const selected = sources.list().filter(source => source.enabled && (!ids.length || ids.includes(source.id)));
@@ -112,7 +112,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
   router.get("/settings", (_req, res) => res.json(settings));
   router.put("/settings", express.json(), (req, res) => {
     const parsed = settingsSchema.safeParse({
-      autoSubmit: settings.autoSubmit, maxSubmissionsPerDay: settings.maxSubmissionsPerDay, ...req.body,
+      safetyLevel: settings.safetyLevel, autoSubmit: settings.autoSubmit, maxSubmissionsPerDay: settings.maxSubmissionsPerDay, ...req.body,
     });
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
     if (!knownSources(parsed.data.schedule.sources)) return res.status(400).json(invalid("Unknown schedule source"));
@@ -174,7 +174,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     if (postingIds && Object.keys(postingIds).some(id => !selected.includes(id))) {
       return res.status(400).json(invalid("Posting selections must belong to selected sources"));
     }
-    res.status(202).json(await queueSources(selected, parsed.data.stages ?? {}, "manual", postingIds));
+    res.status(202).json(await queueSources(selected, parsed.data.stages ?? {}, "manual", postingIds, parsed.data.safetyLevel));
   });
   router.post("/submit", express.json(), async (req, res) => {
     const parsed = approvalInput.safeParse(req.body);
