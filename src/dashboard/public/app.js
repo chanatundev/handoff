@@ -380,7 +380,7 @@ function renderCards(summaries) {
   const held = summaries.reduce((n, s) => n + s.held, 0);
   const key = [current?.runId, current?.status, current?.filled, current?.held, current?.title,
     progressOf(current?.events ?? [], current?.status ?? 'idle').reached, state.killPending,
-    waiting.map((s) => s.runId), held];
+    waiting.map((s) => [s.runId, s.status, s.title]), held];
 
   fill($('cards'), key, () => {
     const cards = [];
@@ -409,13 +409,20 @@ function renderCards(summaries) {
         el('div', { className: 'card-foot', textContent: 'Waiting for a run' })));
     }
     // Needs you
-    const next = waiting[0];
+    // Lead with a run that's ready to submit; a halted one only needs checking.
+    const ready = waiting.filter((s) => s.status === 'handoff_ready');
+    const halted = waiting.length - ready.length;
+    const next = ready[0] ?? waiting[0];
+    const todo = !waiting.length ? 'Nothing is waiting for you.'
+      : !halted ? 'Read the Handoff Card, then submit it yourself.'
+      : !ready.length ? 'Halted. Verify the page yourself before going on.'
+      : `${ready.length} ready for you to submit · ${halted} halted for you to verify.`;
     const you = el('div', { className: 'card', tabIndex: next ? 0 : -1, role: next ? 'button' : null },
       el('div', { className: 'field' },
         el('p', { className: 'big' }, String(waiting.length), el('span', { className: 'unit', textContent: 'need you' })),
-        el('p', { className: 'note', textContent: waiting.length ? 'Read the Handoff Card, then submit it yourself.' : 'Nothing is waiting for you.' })),
+        el('p', { className: 'note', textContent: todo })),
       el('div', { className: 'card-foot' },
-        el('span', { className: 'muted', textContent: next ? next.title : 'You are all caught up' }),
+        el('span', { className: 'muted', textContent: waiting.length > 1 ? `${waiting.length} runs` : next?.title ?? 'You are all caught up' }),
         el('span', { className: 'push' }),
         next && cardButton('Review', () => openRun(next.runId))));
     you.firstChild.dataset.tone = waiting.length ? 'you' : '';
