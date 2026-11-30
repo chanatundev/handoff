@@ -167,6 +167,10 @@ The command saves the run under `tests/trap-pack/traces/` and exits nonzero if a
 - **Connection refused on `localhost:4001` or `4002`**: Verify the mock portals are running with `docker compose ps` and `docker compose up -d --build`.
 - **`EEXIST` on `traces/.runner.pid`**: Check whether another runner is active. If it has exited, remove the stale lock and retry.
 
+## Website
+
+The landing page lives in [`site/`](site/). It is static and needs no build. Preview it with `npx serve site`. See [`site/README.md`](site/README.md) for GitHub Pages notes.
+
 ## License
 
 Apache-2.0 — see [`LICENSE`](LICENSE).
