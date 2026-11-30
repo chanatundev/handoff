@@ -183,7 +183,7 @@ test("lists disabled official boards, validates source targets, filters postings
   const { http, token, run } = await setup({ fetch: boardFetch });
   const auth = { "X-Handoff-Token": token };
   const builtins = (await http.get("/api/sources").expect(200)).body;
-  expect(builtins).toHaveLength(5);
+  expect(builtins.filter(source => ["greenhouse", "lever", "ashby"].includes(source.kind))).toHaveLength(3);
   expect(builtins.filter(source => source.enabled).map(source => source.kind)).toEqual(["mock", "mock"]);
   expect(boardFetch).not.toHaveBeenCalled();
   await http.delete("/api/sources/palantir").set(auth).expect(400);
@@ -250,4 +250,74 @@ test("extracts from the sample PDF using the draft model and reports LinkedIn au
   });
   expect(noCookieFetch).toHaveBeenCalledWith("https://www.linkedin.com/in/example", expect.objectContaining({ credentials: "omit" }));
   expect((await http.get("/api/profile").expect(200)).body.experiences).toEqual(profile.experiences);
+});
+
+const searchInput = {
+  name: "Web search: systems", kind: "search", target: "systems intern",
+  url: "https://keenable.ai/", enabled: true, keywords: [],
+};
+
+test("creates, updates, and deletes search sources with bounded keyword targets", async () => {
+  const { http, token } = await setup();
+  const auth = { "X-Handoff-Token": token };
+  const builtins = (await http.get("/api/sources").expect(200)).body;
+  expect(builtins).toContainEqual(expect.objectContaining({ kind: "search", builtin: true, enabled: false }));
+  for (const target of ["  ", "x".repeat(121)]) {
+    await http.post("/api/sources").set(auth).send({ ...searchInput, target }).expect(400);
+  }
+  const { body: source } = await http.post("/api/sources").set(auth).send(searchInput).expect(201);
+  expect(source).toMatchObject({ ...searchInput, searchAvailable: true });
+  const path = "/api/sources/" + source.id;
+  await http.put(path).set(auth).send({ target: "x".repeat(121) }).expect(400);
+  const updated = (await http.put(path).set(auth).send({ target: "compiler intern" }).expect(200)).body;
+  expect(updated).toMatchObject({ target: "compiler intern", searchAvailable: true });
+  await http.delete(path).set(auth).expect(204);
+  await http.get(path + "/postings").expect(404);
+});
+
+test("caps cached search listings at 25 and refreshes after 15 minutes", async () => {
+  let generation = 0;
+  const searchFetch = vi.fn(async () => Response.json({
+    results: Array.from({ length: 30 }, (_, i) => ({
+      title: "Systems intern " + generation, url: "https://boards.greenhouse.io/acme/jobs/" + i,
+    })),
+  }));
+  const { http, token } = await setup({ fetch: searchFetch });
+  const { body: source } = await http.post("/api/sources").set("X-Handoff-Token", token).send(searchInput).expect(201);
+  const path = "/api/sources/" + source.id + "/postings";
+  const time = vi.spyOn(Date, "now");
+  cleanup.push(async () => { time.mockRestore(); });
+  const now = Date.now();
+  time.mockReturnValue(now);
+  const { body } = await http.get(path).expect(200);
+  expect(body.postings).toHaveLength(25);
+  expect(body.postings[0]).toEqual({
+    id: "greenhouse/acme/0", title: "Systems intern 0", location: "",
+    url: "https://job-boards.greenhouse.io/acme/jobs/0", updatedAt: null,
+  });
+  generation++;
+  time.mockReturnValue(now + 899_999);
+  await http.get(path).expect(200, body);
+  time.mockReturnValue(now + 900_000);
+  const refreshed = (await http.get(path).expect(200)).body;
+  expect(refreshed.postings[0].title).toBe("Systems intern 1");
+});
+
+test("reports a clear reason if keyless search is unavailable", async () => {
+  vi.stubEnv("KEENABLE_API_KEY", "");
+  cleanup.push(async () => { vi.unstubAllEnvs(); });
+  const searchFetch = vi.fn(async () => Response.json({ results: [] }))
+    .mockImplementationOnce(async () => new Response(null, { status: 404 }));
+  const { http, token } = await setup({ fetch: searchFetch });
+  const { body: source } = await http.post("/api/sources").set("X-Handoff-Token", token).send(searchInput).expect(201);
+  const failure = (await http.get("/api/sources/" + source.id + "/postings").expect(502)).body;
+  expect(failure.details).toMatch(/KEENABLE_API_KEY/);
+  const list = (await http.get("/api/sources").expect(200)).body;
+  expect(list).toContainEqual(expect.objectContaining({
+    id: source.id, searchAvailable: false, searchReason: expect.stringMatching(/HTTP 404.*KEENABLE_API_KEY/),
+  }));
+  await http.get("/api/sources/" + source.id + "/postings").expect(200, { postings: [] });
+  const recovered = (await http.get("/api/sources").expect(200)).body.find(item => item.id === source.id);
+  expect(recovered.searchAvailable).toBe(true);
+  expect(recovered).not.toHaveProperty("searchReason");
 });

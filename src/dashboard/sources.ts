@@ -1,22 +1,26 @@
+import { addAbortListener } from "node:events";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { config } from "../config.js";
 import { isAllowedUrl } from "../policy/gate.js";
+import { createKeenableClient, discoverPostings } from "../search/keenable.js";
 import { jsonStore } from "./stores.js";
 
 const url = z.string().refine(value => isAllowedUrl(value), "Expected an HTTP(S) URL");
 const slug = z.string().regex(/^[a-zA-Z0-9_-]+$/);
 export const sourceInput = z.object({
-  name: z.string().trim().min(1), kind: z.enum(["mock", "greenhouse", "lever", "ashby", "url"]),
+  name: z.string().trim().min(1), kind: z.enum(["mock", "greenhouse", "lever", "ashby", "url", "search"]),
   target: z.string().trim().min(1), url, enabled: z.boolean(),
   keywords: z.array(z.string().trim().min(1)),
 });
 const sourceSchema = sourceInput.extend({ id: slug, builtin: z.boolean() });
-export type Source = z.infer<typeof sourceSchema>;
+export type Source = z.infer<typeof sourceSchema> & { searchAvailable?: boolean; searchReason?: string };
 export const sourceUpdate = sourceInput.omit({ kind: true }).partial();
-export const isBoard = (source: Source) => source.kind !== "mock" && source.kind !== "url";
-export const validTarget = (source: Source) => isBoard(source)
-  ? slug.safeParse(source.target).success : isAllowedUrl(source.target);
+export const isBoard = (source: Source) => source.kind === "greenhouse" || source.kind === "lever" || source.kind === "ashby";
+export function validTarget(source: Source) {
+  if (source.kind === "search") return source.target.trim().length > 0 && source.target.length <= 120;
+  return isBoard(source) ? slug.safeParse(source.target).success : isAllowedUrl(source.target);
+}
 
 export function configuredSources(): Source[] {
   return [
@@ -25,9 +29,10 @@ export function configuredSources(): Source[] {
     ["datadog", "Datadog", "greenhouse", "datadog", "https://careers.datadoghq.com/"],
     ["palantir", "Palantir", "lever", "palantir", "https://jobs.lever.co/palantir"],
     ["zip", "Zip", "ashby", "zip", "https://jobs.ashbyhq.com/zip"],
+    ["web-search-software-engineer-intern", "Web search: software engineer intern", "search", "software engineer intern", "https://keenable.ai/"],
   ].map(([id, name, kind, target, url]) => ({
     id, name, kind: sourceSchema.shape.kind.parse(kind), target, url, builtin: true,
-    enabled: kind === "mock", keywords: kind === "mock" ? [] : ["intern", "new grad", "software"],
+    enabled: kind === "mock", keywords: kind === "mock" || kind === "search" ? [] : ["intern", "new grad", "software"],
   }));
 }
 
@@ -73,8 +78,70 @@ export interface BoardPosting extends Posting {
   description?: string;
 }
 
+export type SearchPosting = Awaited<ReturnType<typeof discoverPostings>>[number] & Posting;
+
+export function createSearchPostings(request: typeof fetch) {
+  const apiKey = process.env.KEENABLE_API_KEY?.trim();
+  const client = createKeenableClient({ apiKey, fetch: request });
+  const cache = new Map<string, { pending: Promise<SearchPosting[]>; expires: number; reason?: string }>();
+  return {
+    status(source: Source): Source {
+      if (source.kind !== "search") return source;
+      const reason = cache.get(source.target)?.reason;
+      return reason ? { ...source, searchAvailable: false, searchReason: reason } : { ...source, searchAvailable: true };
+    },
+    async list(source: Source, signal?: AbortSignal): Promise<SearchPosting[]> {
+      signal?.throwIfAborted();
+      if (!validTarget(source)) throw new Error("Invalid search keywords");
+      let entry = cache.get(source.target);
+      if (!entry || entry.expires <= Date.now()) {
+        const next = {
+          reason: entry?.reason,
+          expires: Infinity,
+          pending: discoverPostings(client, { keywords: source.target, limit: 25 }).then(results => results.map(posting => ({
+            ...posting,
+            id: `${posting.kind}/${posting.boardToken}/${posting.postingId}`,
+            location: "", updatedAt: null,
+          }))),
+        };
+        entry = next;
+        cache.set(source.target, entry);
+        entry.pending = entry.pending.then(results => {
+          next.expires = Date.now() + 15 * 60_000;
+          next.reason = undefined;
+          return results;
+        }, (error: Error) => {
+          const reason = apiKey ? error.message : `${error.message}. Public search is unavailable. Set KEENABLE_API_KEY to use authenticated search.`;
+          next.expires = 0;
+          next.reason = reason;
+          throw new Error(reason);
+        });
+      }
+      if (!signal) return entry.pending;
+      // Cancelling one run leaves the shared discovery request available to other callers.
+      let listener: ReturnType<typeof addAbortListener> | undefined;
+      try {
+        const cancelled = new Promise<never>((_resolve, reject) => {
+          listener = addAbortListener(signal, () => reject(signal.reason));
+        });
+        return await Promise.race([entry.pending, cancelled]);
+      } finally {
+        listener?.[Symbol.dispose]();
+      }
+    },
+    async read(source: Source, url: string, signal?: AbortSignal) {
+      if (source.kind !== "search" && !(isBoard(source) && apiKey)) return undefined;
+      const page = await client.read(url, signal).catch(() => {
+        signal?.throwIfAborted();
+        return undefined;
+      });
+      return page?.markdown;
+    },
+  };
+}
+
 export async function fetchPostings(source: Source, request: typeof fetch = fetch, signal?: AbortSignal): Promise<BoardPosting[]> {
-  if (!validTarget(source)) throw new Error("Invalid source target");
+  if (source.kind === "search" || !validTarget(source)) throw new Error("Invalid board or URL source");
   const token = encodeURIComponent(source.target);
   const endpoints = {
     greenhouse: `https://boards-api.greenhouse.io/v1/boards/${token}/jobs?content=true`,
@@ -108,8 +175,8 @@ export async function fetchPostings(source: Source, request: typeof fetch = fetc
   }
 }
 
-export function filteredPostings(source: Source, postings: BoardPosting[]) {
-  if (!source.keywords.length || !isBoard(source)) return postings;
+export function filteredPostings<T extends Posting>(source: Source, postings: T[]) {
+  if (!source.keywords.length || !(isBoard(source) || source.kind === "search")) return postings;
   const keywords = source.keywords.map(keyword => keyword.toLowerCase());
   return postings.map(posting => ({ posting, rank: keywords.findIndex(keyword => posting.title.toLowerCase().includes(keyword)) }))
     .filter(item => item.rank >= 0).sort((a, b) => a.rank - b.rank).map(item => item.posting);

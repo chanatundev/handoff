@@ -148,7 +148,7 @@ interface Settings {           // v3 fields plus:
   maxSubmissionsPerDay: number; // integer 0..50, default 5, UTC day
 }
 
-type SourceKind = "mock" | "greenhouse" | "lever" | "ashby" | "url";
+type SourceKind = "mock" | "greenhouse" | "lever" | "ashby" | "url" | "search";
 interface Source {
   id: string;                  // slug, unique
   name: string;
@@ -156,11 +156,14 @@ interface Source {
   // greenhouse/lever/ashby: the company's board token, e.g. "acme"
   // url: a direct job-posting or application URL
   // mock: the local portal URL
+  // search: nonempty keywords, max 120 characters
   target: string;
   url: string;                 // human link to the board/posting
   enabled: boolean;
   keywords: string[];          // filter postings by title, e.g. ["intern", "software"]; empty = all
   builtin: boolean;            // shipped defaults (can be disabled, not deleted)
+  searchAvailable?: boolean;   // search only; false after a failed discovery
+  searchReason?: string;       // search only; explains the last discovery failure
 }
 
 interface AnswerEntry {
@@ -195,10 +198,10 @@ include a `rule` code alongside the human-readable reason.
 | Method | Path | Body | Response |
 | --- | --- | --- | --- |
 | GET | `/api/sources` | – | `Source[]` (now includes kind/target/enabled/keywords/builtin) |
-| POST | `/api/sources` | `Omit<Source, "id" \| "builtin">` | 201 `Source` (validates the board token by fetching its public API) |
-| PUT | `/api/sources/:id` | `Partial<Omit<Source, "id" \| "builtin" \| "kind">>` | `Source` |
+| POST | `/api/sources` | `Omit<Source, "id" \| "builtin" \| "searchAvailable" \| "searchReason">` | 201 `Source` (validates ATS board tokens via their public APIs) |
+| PUT | `/api/sources/:id` | `Partial<Omit<Source, "id" \| "builtin" \| "kind" \| "searchAvailable" \| "searchReason">>` | `Source` |
 | DELETE | `/api/sources/:id` | – | 204 (400 for builtin) |
-| GET | `/api/sources/:id/postings` | – | `{ postings: { id: string; title: string; location: string; url: string; updatedAt: string \| null }[] }` (live from the public board API, keyword-filtered, max 50) |
+| GET | `/api/sources/:id/postings` | – | `{ postings: { id: string; title: string; location: string; url: string; updatedAt: string \| null }[] }` (keyword-filtered, max 50 for ATS boards and 25 for search) |
 | POST | `/api/jobs` | `{ sources: string[]; postings?: Record<string, string[]>; stages?: ... }` | as v3; `postings` picks specific posting ids per source, otherwise the agent picks the best matches (max 3 per source per run) |
 | GET | `/api/profile/answers` | query `q`, `category`, `opportunity` | `AnswerEntry[]` |
 | POST | `/api/profile/answers` | `Omit<AnswerEntry, "id" \| "updatedAt" \| "usedCount" \| "source">` | 201 `AnswerEntry` |
@@ -210,6 +213,11 @@ include a `rule` code alongside the human-readable reason.
 
 `PUT /api/profile` no longer accepts `answer_library` (managed via
 `/answers`); extra keys are stripped, not rejected.
+
+Search uses Keenable and caches successful discovery per query for 15 minutes.
+Public search is attempted when `KEENABLE_API_KEY` is absent. Search availability
+is initially assumed and reflects the latest discovery outcome. Failed requests
+return 502 with a reason. Search posting IDs use `kind/boardToken/postingId`.
 
 Extraction: uses the **draft** stage's backend/model from Settings (codex/claude
 CLI are subscription-backed, so no extra API). Order: if `linkedinUrl`, fetch the

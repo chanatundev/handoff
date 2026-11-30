@@ -8,7 +8,7 @@ import { stages } from "../llm/stages.js";
 import { createToolRegistry } from "../tools/index.js";
 import type { TraceWriter } from "../types.js";
 import { createRunManager, createScheduler, type ExecuteJob } from "./jobs.js";
-import { fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget } from "./sources.js";
+import { createSearchPostings, fetchPostings, filteredPostings, isBoard, sourceInput, sourceStore, sourceUpdate, validTarget, type Posting } from "./sources.js";
 import { extractProfile, extractionInput, extractionTasks } from "./extraction.js";
 import { createLlmClient } from "../llm/index.js";
 import { answerInput, backends, profileInput, profileStore, settingsSchema, settingsStore } from "./stores.js";
@@ -26,6 +26,7 @@ const upload = multer({ limits: { fileSize: 10 * 1024 * 1024 + 1, files: 1, fiel
 
 export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: request = fetch, backend }: AgentOptions) {
   const sources = sourceStore(dir);
+  const search = createSearchPostings(request);
   const knownSources = (ids: string[]) => ids.every(id => sources.list().some(source => source.id === id));
   const extracts = extractionTasks();
   const store = settingsStore(dir);
@@ -38,7 +39,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
       const source = sources.list().find(item => item.id === job.source && item.enabled);
       if (!source) throw new Error("Source is unavailable");
       const registry = createToolRegistry({
-        ...options, sources: [source], postingIds, request, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
+        ...options, sources: [source], postingIds, request, search, autoSubmit, maxSubmissionsPerDay, spendCapUsd, trace, stages: job.stages,
         saveAnswer: input => profile.saveAnswer(input, undefined, "ai"),
         useAnswer: profile.useAnswer,
       });
@@ -72,7 +73,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     res.json(settings);
   });
   const lookup = (id: string) => sources.list().find(source => source.id === id);
-  router.get("/sources", (_req, res) => res.json(sources.list()));
+  router.get("/sources", (_req, res) => res.json(sources.list().map(search.status)));
   router.post("/sources", express.json(), async (req, res) => {
     const parsed = sourceInput.safeParse(req.body);
     if (!parsed.success) return res.status(400).json(invalid(parsed.error.issues));
@@ -82,7 +83,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     try { if (isBoard(source)) await fetchPostings(source, request); }
     catch (error) { return res.status(400).json(invalid(String(error))); }
     for (let n = 2; lookup(source.id); n++) source.id = `${base}-${n}`;
-    res.status(201).json(sources.save(source));
+    res.status(201).json(search.status(sources.save(source)));
   });
   router.put("/sources/:id", express.json(), async (req, res) => {
     const existing = lookup(req.params.id);
@@ -95,7 +96,7 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     catch (error) { return res.status(400).json(invalid(String(error))); }
     const latest = lookup(req.params.id);
     if (!latest) return res.status(404).json({ error: "source not found" });
-    res.json(sources.save({ ...latest, ...parsed.data }));
+    res.json(search.status(sources.save({ ...latest, ...parsed.data })));
   });
   router.delete("/sources/:id", (req, res) => {
     const source = lookup(req.params.id);
@@ -108,10 +109,10 @@ export function createAgent(trace: TraceWriter, { dir = ".handoff", run, fetch: 
     const source = lookup(req.params.id);
     if (!source) return res.status(404).json({ error: "source not found" });
     try {
-      const list = filteredPostings(source, await fetchPostings(source, request));
+      const list = filteredPostings<Posting>(source, source.kind === "search" ? await search.list(source) : await fetchPostings(source, request));
       res.json({ postings: list.slice(0, 50).map(({ id, title, location, url, updatedAt }) => ({ id, title, location, url, updatedAt })) });
     } catch (error) {
-      res.status(502).json({ error: "Could not load board postings", details: String(error) });
+      res.status(502).json({ error: source.kind === "search" ? "Could not load search postings" : "Could not load board postings", details: String(error) });
     }
   });
   router.get("/jobs", async (_req, res) => res.json(await manager.list()));
