@@ -200,11 +200,11 @@ test("includes Lever qualification sections in eligibility input", async () => {
   const source = { id: "palantir", kind: "lever" as const, name: "Palantir", target: "palantir",
     url: "https://jobs.lever.co/palantir", enabled: true, builtin: false, keywords: [] };
   const posting = "https://jobs.lever.co/palantir/7d69cf8a-06fd-4f05-bd84-27149db29c4d";
-  const qualification = "Must be planning on graduating in 2028.";
+  const content = readFileSync("fixtures/ats/lever-palantir-qualifications.html", "utf8").split("<ul>")[1]!.split("</ul>")[0]!;
   const request = async () => Response.json([{
     id: "7d69cf8a-06fd-4f05-bd84-27149db29c4d", text: "Software Engineer, Internship",
     hostedUrl: posting, applyUrl: posting + "/apply", descriptionPlain: "Software engineering internship.",
-    lists: [{ text: "What We Require", content: `<li>${qualification}</li>` }],
+    lists: [{ text: "What We Require", content }],
   }]);
-  expect((await fetchPostings(source, request))[0]?.description).toContain(qualification);
+  expect((await fetchPostings(source, request))[0]?.description).toContain("Must be planning on graduating in 2028.");
 });

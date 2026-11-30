@@ -88,8 +88,11 @@ it("keeps eligibility unsure when a deterministic anomaly remains", () => {
   expect(checkEligibility(injected, criteria, qualified).eligibility).toBe("unsure");
 });
 
-it("distinguishes the WHOOP office location from an applicant residency requirement", () => {
+it("distinguishes office and exclusion wording from applicant residency requirements", () => {
   const office = readFileSync("fixtures/ats/ashby-whoop-location.html", "utf8").replace(/<[^>]*>/g, " ");
   expect(checkEligibility(opportunity, office, qualified, { employment: true }).eligibility).toBe("unsure");
+  const excluded = readFileSync("fixtures/ats/greenhouse-oura-residency.html", "utf8").replace(/<[^>]*>/g, " ");
+  expect(excluded).toContain("not considering candidates");
+  expect(checkEligibility(opportunity, excluded, qualified, { employment: true }).eligibility).toBe("unsure");
   expect(checkEligibility(opportunity, "Applicants must reside in Massachusetts.", qualified, { employment: true }).eligibility).toBe("ineligible");
 });
