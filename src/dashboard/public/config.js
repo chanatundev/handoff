@@ -159,7 +159,7 @@ export const autoSubmitOn = () => config.settings?.autoSubmit !== false;
 
 /* ---------- sources ---------- */
 
-export const SOURCE_KIND = { mock: 'Demo', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', url: 'Job URL' };
+export const SOURCE_KIND = { mock: 'Demo', greenhouse: 'Greenhouse', lever: 'Lever', ashby: 'Ashby', url: 'Job URL', search: 'Web search' };
 
 export function kindChip(kind) {
   const node = el('span', { className: 'src-kind', textContent: SOURCE_KIND[kind] ?? sentence(kind ?? 'Source') });

@@ -1,5 +1,5 @@
 // New run: pick sources (default all), see the models, optionally change them for this run.
-import { $, api, el, STAGES, STAGE_LABEL, announce, problem } from './ui.js';
+import { $, api, el, STAGES, STAGE_LABEL, announce, problem, uid } from './ui.js';
 import {
   config, loadConfig, stageHead, stageRow, stageSummary, unavailableReason, unavailableNote, stagesCopy,
   enabledSources, kindChip, keywordsText, loadPostings, postingLine, autoSubmitOn,
@@ -49,8 +49,10 @@ function build(form, { onStarted, onSettings }) {
   const usable = enabledSources();
   const pickers = usable.map((source) => sourcePick(source, () => update()));
   const boxes = pickers.map((p) => p.box);
+  let tools = null;
   if (pickers.length) {
-    sourcesSet.append(el('div', { className: 'pick-list' }, pickers.map((p) => p.node)));
+    tools = pickTools(pickers, () => update());
+    sourcesSet.append(tools.node, el('div', { className: 'pick-list' }, pickers.map((p) => p.node), tools.empty));
   } else {
     sourcesSet.append(el('p', { className: 'hint' }, config.sources?.length ? 'Every source is turned off. ' : 'No sources are set up yet. ',
       Object.assign(el('button', { type: 'button', className: 'link-inline', textContent: 'Manage sources in Settings' }), {
@@ -96,6 +98,7 @@ function build(form, { onStarted, onSettings }) {
   const picked = () => boxes.filter((b) => b.checked).map((b) => b.value);
   const update = () => {
     const n = picked().length;
+    tools?.sync();
     start.disabled = !n;
     start.textContent = n > 1 ? `Start ${n} runs` : 'Start run';
     error.textContent = '';
@@ -134,24 +137,51 @@ function build(form, { onStarted, onSettings }) {
   (start.disabled ? boxes[0] : start)?.focus();
 }
 
+/** Search, "select all shown" and a running count, so a long source list stays usable. */
+function pickTools(pickers, onChange) {
+  const search = el('input', { className: 'input', type: 'search', placeholder: 'Search sources', ariaLabel: 'Search sources by name or board token', autocomplete: 'off', spellcheck: false });
+  const tally = el('p', { className: 'pick-tally', role: 'status' });
+  const empty = el('p', { className: 'src-empty', textContent: 'No sources match your search.', hidden: true });
+  const shown = () => pickers.filter((p) => !p.node.hidden);
+  const bulk = (label, checked) => Object.assign(el('button', { type: 'button', className: 'btn btn-sm', textContent: label }), {
+    onclick: () => { for (const p of shown()) p.box.checked = checked; onChange(); },
+  });
+  const sync = () => {
+    const selected = pickers.filter((p) => p.box.checked);
+    const hidden = selected.filter((p) => p.node.hidden).length;
+    tally.textContent = `${selected.length} of ${pickers.length} selected${hidden ? ` (${hidden} not shown)` : ''}`;
+  };
+  search.oninput = () => {
+    const q = search.value.trim().toLowerCase();
+    for (const p of pickers) p.node.hidden = Boolean(q) && !p.text.includes(q);
+    empty.hidden = Boolean(shown().length);
+    sync();
+  };
+  // Enter in the search box must never start the runs.
+  search.onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
+  return {
+    node: el('div', { className: 'pick-tools' }, search,
+      el('div', { className: 'pick-actions' }, tally, el('span', { className: 'push' }), bulk('Select all shown', true), bulk('Clear shown', false))),
+    empty, sync,
+  };
+}
+
 /**
- * A source checkbox with an optional "Choose postings" disclosure. No postings ticked means
+ * A compact source checkbox with an optional "Postings" disclosure. No postings ticked means
  * the agent picks the best matches itself.
  */
 function sourcePick(source, onChange) {
   const box = el('input', { type: 'checkbox', value: source.id, checked: true });
   box.onchange = onChange;
   const chosen = new Set();
-  const count = el('span', { className: 'pick-count' });
+  const label = el('span', { textContent: 'Postings' });
   const note = () => {
-    count.textContent = chosen.size ? `${chosen.size} chosen` : 'Handoff picks';
+    label.textContent = chosen.size ? `${chosen.size} chosen` : 'Postings';
   };
-  note();
-  const body = el('div', { className: 'pick-body' });
-  const details = el('details', { className: 'more pick-more' },
-    el('summary', {}, 'Choose postings', count), body);
-  details.ontoggle = async () => {
-    if (!details.open || body.dataset.loaded) return;
+  const body = el('div', { className: 'pick-body', id: uid('pick'), hidden: true });
+  const open = source.kind && el('button', { type: 'button', className: 'pick-open', ariaLabel: `Choose postings from ${source.name}`, ariaControls: body.id }, label);
+  const load = async () => {
+    if (body.dataset.loaded) return;
     body.replaceChildren(el('p', { className: 'hint', textContent: 'Loading postings…' }));
     try {
       const list = await loadPostings(source.id);
@@ -174,11 +204,19 @@ function sourcePick(source, onChange) {
       body.replaceChildren(el('p', { className: 'field-err', textContent: problem(err, 'postings for this source') }));
     }
   };
+  if (open) {
+    open.setAttribute('aria-expanded', 'false');
+    open.onclick = () => {
+      body.hidden = !body.hidden;
+      open.setAttribute('aria-expanded', String(!body.hidden));
+      if (!body.hidden) load();
+    };
+  }
   const node = el('div', { className: 'pick' },
-    el('label', { className: 'check' }, box,
-      el('span', { className: 'check-text' },
-        el('b', {}, source.name, source.kind && kindChip(source.kind)),
-        el('small', { textContent: source.kind ? `Keywords: ${keywordsText(source)}` : source.url }))),
-    source.kind && details);
-  return { node, box, postings: () => [...chosen] };
+    el('div', { className: 'pick-row' },
+      el('label', { className: 'check', title: source.kind ? `Keywords: ${keywordsText(source)}` : source.url }, box,
+        el('span', { className: 'pick-name', textContent: source.name }), source.kind && kindChip(source.kind)),
+      open || null),
+    source.kind && body);
+  return { node, box, text: `${source.name} ${source.target ?? ''}`.toLowerCase(), postings: () => [...chosen] };
 }

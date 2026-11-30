@@ -1,6 +1,6 @@
 // Job sources: the boards and postings Handoff applies from. Changes save straight away.
 import {
-  api, el, icon, ICONS, announce, confirmDialog, field, problem, switchButton, uid,
+  api, el, icon, ICONS, announce, confirmDialog, field, modal, problem, switchButton, uid,
 } from './ui.js';
 import {
   config, SOURCE_KIND, kindChip, keywordsText, loadPostings, forgetPostings, postingLine,
@@ -11,6 +11,7 @@ const BOARD = {
   greenhouse: { label: 'Board token', placeholder: 'acme', hint: 'The name after boards.greenhouse.io/ in the company’s jobs link. You can paste the whole link.', link: (t) => `https://boards.greenhouse.io/${t}` },
   lever: { label: 'Board token', placeholder: 'acme', hint: 'The name after jobs.lever.co/ in the company’s jobs link. You can paste the whole link.', link: (t) => `https://jobs.lever.co/${t}` },
   ashby: { label: 'Board token', placeholder: 'acme', hint: 'The name after jobs.ashbyhq.com/ in the company’s jobs link. You can paste the whole link.', link: (t) => `https://jobs.ashbyhq.com/${t}` },
+  search: { label: 'Search keywords', placeholder: 'software engineer intern', hint: 'What to search the web for. Up to 120 characters.', link: () => 'https://keenable.ai/' },
   url: { label: 'Posting URL', placeholder: 'https://careers.example.com/jobs/123', hint: 'A direct link to one job posting or its application form.', link: (t) => t },
 };
 const HOSTS = { greenhouse: /greenhouse\.io\/(?:embed\/job_board\?for=)?([\w-]+)/i, lever: /lever\.co\/([\w-]+)/i, ashby: /ashbyhq\.com\/([\w-]+)/i };
@@ -18,7 +19,7 @@ const HOSTS = { greenhouse: /greenhouse\.io\/(?:embed\/job_board\?for=)?([\w-]+)
 /** "https://boards.greenhouse.io/acme/jobs/1" -> "acme"; a bare token passes through. */
 function tokenOf(kind, value) {
   const v = value.trim();
-  if (kind === 'url') return v;
+  if (kind === 'url' || kind === 'search') return v;
   return v.match(HOSTS[kind])?.[1] ?? v.replace(/^@/, '').replace(/\/+$/, '');
 }
 const splitKeywords = (v) => v.split(',').map((k) => k.trim()).filter(Boolean);
@@ -26,30 +27,179 @@ const splitKeywords = (v) => v.split(',').map((k) => k.trim()).filter(Boolean);
 /** Called after any change so other views (New run, schedule) see the new list. */
 let changed = () => {};
 
+const PAGE = 40;
+const PARALLEL = 6;
+const BOARDS = ['greenhouse', 'lever', 'ashby'];
+const FILTERS = [['all', 'All'], ['greenhouse', 'Greenhouse'], ['lever', 'Lever'], ['ashby', 'Ashby'], ['search', 'Web search'], ['mock', 'Demo'], ['url', 'Job URL']];
+
+// Module level, so leaving Settings keeps the view, and a bulk change keeps reporting.
+const view = { browse: false, query: '', kind: 'all', onlyOn: false, limit: PAGE };
+let bulk = null; // { on, done, total } while "Enable/Disable all shown" runs
+let report = ''; // the last bulk result
+let redraw = () => {};
+
+const isOn = (s) => s.enabled !== false;
+const count = (n, noun = 'source') => `${n} ${noun}${n === 1 ? '' : 's'}`;
+const put = (id, body) => api(`/api/sources/${encodeURIComponent(id)}`, { method: 'PUT', body });
+function store(id, next) {
+  config.sources = config.sources.map((s) => (s.id === id ? { ...s, ...next } : s));
+}
+
+function matching() {
+  const q = view.query.trim().toLowerCase();
+  return config.sources.filter((s) => (view.kind === 'all' || s.kind === view.kind)
+    && (!view.onlyOn || isOn(s))
+    && (!q || `${s.name} ${s.target ?? ''}`.toLowerCase().includes(q)));
+}
+
 export function sourcesPanel({ onChange } = {}) {
   changed = onChange ?? changed;
-  const list = el('ul', { className: 'srcs' });
   const status = el('p', { className: 'upload-status', role: 'status' });
   const add = el('button', { type: 'button', className: 'btn btn-sm' }, icon(ICONS.plus, 12), 'Add source');
   const formSlot = el('div');
+  const list = el('ul', { className: 'srcs' });
+  const listNote = el('p', { className: 'src-empty' });
+  const more = el('button', { type: 'button', className: 'btn btn-sm src-showmore' });
+
+  // Summary view: what is on, and the way to everything else.
+  const available = el('span', {});
+  const browse = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Browse all boards' });
+  const summaryBar = el('div', { className: 'src-available' }, available, browse);
+  const summaryHead = el('h3', { className: 'src-sub' });
+
+  // Browse view: search, filters, bulk actions.
+  const back = el('button', { type: 'button', className: 'link src-back' }, icon(ICONS.back, 12), 'Enabled sources');
+  const search = el('input', { className: 'input', type: 'search', value: view.query, placeholder: 'Search by name or board token', ariaLabel: 'Search sources by name or board token', autocomplete: 'off', spellcheck: false });
+  const chips = el('div', { className: 'pills src-filters', role: 'group', ariaLabel: 'Kind of source' });
+  const onlyOn = switchButton('Enabled only', view.onlyOn, (on) => { view.onlyOn = on; refilter(); });
+  const matches = el('p', { className: 'src-matches', role: 'status' });
+  const enableAll = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Enable all shown' });
+  const disableAll = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Disable all shown' });
+  const tools = el('div', { className: 'src-tools' }, back, search, chips,
+    el('div', { className: 'src-bulk' },
+      el('label', { className: 'src-only' }, onlyOn, el('span', { textContent: 'Enabled only', ariaHidden: 'true' })),
+      matches, el('span', { className: 'push' }), enableAll, disableAll));
+  const progressText = el('span', {});
+  const progressBar = el('progress', { ariaLabel: 'Bulk change progress' });
+  const progress = el('div', { className: 'src-progress' }, progressText, progressBar);
+  const result = el('p', { className: 'src-report', role: 'status' });
+
   const section = el('section', { className: 'panel', ariaLabelledby: 'set-sources' },
     el('div', { className: 'panel-head row' },
       el('div', {},
         el('h2', { id: 'set-sources', textContent: 'Sources' }),
         el('p', { textContent: 'Job boards and postings Handoff applies from. Keywords pick which postings count. Changes here save right away.' })),
       add),
-    formSlot, status, list);
+    formSlot, tools, summaryHead, progress, result, status, list, listNote, more, summaryBar);
 
-  const render = () => {
+  /** Counts and buttons only: rows stay put, so a switch flipped by mistake can be flipped back. */
+  const counts = () => {
+    if (!config.sources) return;
+    const on = config.sources.filter(isOn).length;
+    const offBoards = config.sources.filter((s) => BOARDS.includes(s.kind) && !isOn(s)).length;
+    const offOther = config.sources.length - on - offBoards;
+    summaryHead.textContent = `Enabled (${on})`;
+    available.textContent = [offBoards && `${count(offBoards, 'job board')} available`, offOther && `${count(offOther, 'other source')} off`].filter(Boolean).join(' · ') || 'Every source is on';
+    const found = matching();
+    matches.textContent = `${found.length} of ${count(config.sources.length)}`;
+    enableAll.disabled = Boolean(bulk) || !found.some((s) => !isOn(s));
+    disableAll.disabled = Boolean(bulk) || !found.some(isOn);
+    progress.hidden = !bulk;
+    if (bulk) {
+      progressText.textContent = `${bulk.on ? 'Turning on' : 'Turning off'} ${bulk.done} of ${bulk.total}…`;
+      progressBar.max = bulk.total;
+      progressBar.value = bulk.done;
+    }
+    if (result.textContent !== report) result.textContent = report;
+    list.inert = Boolean(bulk);
+  };
+
+  const row = (source) => sourceRow(source, {
+    status, render, counts,
+    removed: () => { status.textContent = `${source.name} deleted.`; render(); changed(); },
+  });
+  const rowsFor = () => (view.browse ? matching() : config.sources.filter(isOn));
+  function render() {
     if (!config.sources) {
       list.replaceChildren(el('li', { className: 'items-empty', textContent: problem(config.errors.sources, 'the source list') }));
-      add.hidden = true;
+      for (const node of [add, tools, summaryHead, summaryBar, progress, listNote, more]) node.hidden = true;
       return;
     }
-    list.replaceChildren(...(config.sources.length
-      ? config.sources.map((s) => sourceItem(s, render, status))
-      : [el('li', { className: 'items-empty', textContent: 'No sources yet. Add a company’s Greenhouse, Lever or Ashby board, or a single job link.' })]));
+    tools.hidden = !view.browse;
+    summaryHead.hidden = summaryBar.hidden = view.browse;
+    const kinds = new Set(config.sources.map((s) => s.kind));
+    const held = chips.contains(document.activeElement) ? document.activeElement.dataset.kind : null;
+    chips.replaceChildren(...FILTERS.filter(([k]) => k !== 'url' || kinds.has(k)).map(([k, label]) => {
+      const chip = el('button', { type: 'button', className: 'pill pill-sm' }, label,
+        el('span', { className: 'n', textContent: String(config.sources.filter((s) => k === 'all' || s.kind === k).length) }));
+      chip.dataset.kind = k;
+      chip.setAttribute('aria-pressed', String(view.kind === k));
+      chip.onclick = () => { view.kind = k; refilter(); };
+      return chip;
+    }));
+    if (held) chips.querySelector(`[data-kind="${held}"]`)?.focus();
+    onlyOn.setAttribute('aria-checked', String(view.onlyOn));
+    const all = rowsFor();
+    const shown = all.slice(0, view.limit);
+    list.replaceChildren(...shown.map(row));
+    list.hidden = !shown.length;
+    listNote.hidden = Boolean(all.length);
+    listNote.textContent = !config.sources.length ? 'No sources yet. Add a company’s Greenhouse, Lever or Ashby board, or a single job link.'
+      : view.browse ? 'No sources match. Try another name or clear the filters.' : 'Nothing is turned on. Browse the boards and switch on the ones you want.';
+    const left = all.length - shown.length;
+    more.hidden = left <= 0;
+    more.textContent = `Show ${Math.min(PAGE, left)} more (${left} left)`;
+    counts();
+  }
+  const refilter = () => { view.limit = PAGE; render(); };
+
+  more.onclick = () => {
+    const from = view.limit;
+    view.limit += PAGE;
+    render();
+    list.children[from]?.querySelector('button')?.focus();
   };
+  search.oninput = () => { view.query = search.value; refilter(); };
+  browse.onclick = () => { view.browse = true; refilter(); search.focus(); };
+  back.onclick = () => { view.browse = false; report = ''; refilter(); browse.focus(); };
+
+  const bulkSet = async (on) => {
+    const targets = matching().filter((s) => isOn(s) !== on);
+    const ok = await confirmDialog({
+      title: `${on ? 'Enable' : 'Disable'} ${count(targets.length)}?`,
+      confirm: `${on ? 'Enable' : 'Disable'} ${targets.length}`,
+      body: `This ${on ? 'turns on' : 'turns off'} every source matching your search and filters that is ${on ? 'off' : 'on'}, including any below “Show more”.`,
+    });
+    if (!ok || bulk) return;
+    report = '';
+    const run = bulk = { on, done: 0, total: targets.length };
+    const failed = [];
+    const queue = [...targets];
+    redraw();
+    await Promise.all(Array.from({ length: PARALLEL }, async () => {
+      for (let s = queue.shift(); s; s = queue.shift()) {
+        try {
+          store(s.id, (await put(s.id, { enabled: on })) ?? { enabled: on });
+        } catch (error) {
+          failed.push({ name: s.name, error });
+        }
+        run.done += 1;
+        redraw(true);
+      }
+    }));
+    bulk = null;
+    const names = failed.slice(0, 5).map((f) => f.name).join(', ');
+    report = `${count(targets.length - failed.length)} turned ${on ? 'on' : 'off'}.${failed.length
+      ? ` ${failed.length} failed: ${names}${failed.length > 5 ? ` and ${failed.length - 5} more` : ''}. ${problem(failed[0].error, 'source changes')} Press the button again to retry them.` : ''}`;
+    result.dataset.failed = String(Boolean(failed.length));
+    redraw();
+    changed();
+  };
+  enableAll.onclick = () => bulkSet(true);
+  disableAll.onclick = () => bulkSet(false);
+
+  // The newest panel is the one a running bulk change reports to.
+  redraw = (countsOnly) => (countsOnly ? counts() : render());
   add.onclick = () => {
     add.hidden = true;
     formSlot.replaceChildren(sourceForm(null, {
@@ -66,15 +216,19 @@ export function sourcesPanel({ onChange } = {}) {
   return section;
 }
 
-function sourceItem(source, render, status) {
-  const supportsToggle = typeof source.enabled === 'boolean';
-  const toggle = supportsToggle && switchButton(`Use ${source.name}`, source.enabled, async (on) => {
+/** One line: name, kind, overflow menu, switch. */
+function sourceRow(source, { status, render, counts, removed }) {
+  const item = el('li', { className: 'src' });
+  const toggle = typeof source.enabled === 'boolean' && switchButton(`Use ${source.name}`, source.enabled, async (on) => {
+    if (toggle.getAttribute('aria-busy')) return;
     toggle.setAttribute('aria-checked', String(on));
     toggle.setAttribute('aria-busy', 'true');
     try {
-      const saved = await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: 'PUT', body: { enabled: on } });
-      replace(saved ?? { ...source, enabled: on });
+      const saved = (await put(source.id, { enabled: on })) ?? { enabled: on };
+      store(source.id, saved);
+      Object.assign(source, saved);
       status.textContent = `${source.name} ${on ? 'turned on' : 'turned off'}.`;
+      counts();
       changed();
     } catch (error) {
       toggle.setAttribute('aria-checked', String(!on));
@@ -84,83 +238,89 @@ function sourceItem(source, render, status) {
     }
     item.dataset.off = String(toggle.getAttribute('aria-checked') !== 'true');
   });
-  const replace = (next) => {
-    config.sources = config.sources.map((s) => (s.id === source.id ? next : s));
-    Object.assign(source, next);
-  };
 
-  const edit = el('button', { type: 'button', className: 'btn btn-sm btn-quiet', textContent: 'Edit', ariaLabel: `Edit ${source.name}` });
-  const remove = !source.builtin && el('button', { type: 'button', className: 'btn btn-sm btn-quiet', textContent: 'Delete', ariaLabel: `Delete ${source.name}` });
-  if (remove) {
-    remove.onclick = async () => {
+  const menu = el('div', { className: 'src-menu', popover: 'auto', id: uid('src-menu') });
+  const dots = el('button', { type: 'button', className: 'btn btn-sm btn-quiet src-dots', textContent: '⋯', ariaLabel: `More actions for ${source.name}` });
+  dots.popoverTargetElement = menu;
+  const option = (label, run, className = '') => {
+    const button = el('button', { type: 'button', className, textContent: label });
+    button.onclick = () => { menu.hidePopover(); run(); };
+    menu.append(button);
+  };
+  // The popover sits in the top layer, so place it beside its button by hand.
+  menu.addEventListener('beforetoggle', (e) => {
+    if (e.newState !== 'open') return;
+    const box = dots.getBoundingClientRect();
+    const height = menu.childElementCount * 36 + 10;
+    menu.style.top = `${box.bottom + height + 8 > innerHeight ? box.top - height - 4 : box.bottom + 4}px`;
+    menu.style.left = `${Math.max(8, box.right - 180)}px`;
+    document.getElementById('content')?.addEventListener('scroll', () => menu.hidePopover(), { once: true });
+  });
+
+  const line = el('div', { className: 'src-row' },
+    el('span', { className: 'src-name', textContent: source.name, title: [source.target || source.url, source.kind && `Keywords: ${keywordsText(source)}`].filter(Boolean).join(' · ') }),
+    source.kind && kindChip(source.kind),
+    el('span', { className: 'push' }),
+    dots, menu, toggle || null);
+
+  if (source.kind && source.kind !== 'mock') {
+    option('Edit', () => {
+      const form = sourceForm(source, {
+        close: () => { form.replaceWith(line); dots.focus(); },
+        saved: (next) => { store(source.id, next); forgetPostings(source.id); status.textContent = `${next.name} updated.`; render(); changed(); },
+      });
+      line.replaceWith(form);
+    });
+  }
+  if (source.kind) option('View postings', () => postingsDialog(source, dots));
+  if (!source.builtin) {
+    option('Delete', async () => {
       const ok = await confirmDialog({
         title: `Delete ${source.name}?`, confirm: 'Delete source', danger: true,
         body: 'Handoff stops looking at this source. Runs and answers from it stay.',
       });
-      if (!ok) { remove.focus(); return; }
+      if (!ok) { dots.focus(); return; }
       try {
         await api(`/api/sources/${encodeURIComponent(source.id)}`, { method: 'DELETE' });
         config.sources = config.sources.filter((s) => s.id !== source.id);
         forgetPostings(source.id);
-        status.textContent = `${source.name} deleted.`;
-        render(); changed();
+        removed();
       } catch (error) {
         status.textContent = `${source.name} wasn’t deleted. ${problem(error, 'source deletes')}`;
       }
-    };
+    }, 'danger');
   }
+  if (!menu.childElementCount) dots.hidden = true;
 
-  const head = el('div', { className: 'src-head' },
-    el('div', { className: 'src-main' },
-      el('b', {}, el('span', { className: 'src-name', textContent: source.name }), source.kind && kindChip(source.kind),
-        source.builtin && el('span', { className: 'src-builtin', textContent: 'Built in' })),
-      el('small', { className: 'mono', textContent: source.kind && source.kind !== 'url' && source.kind !== 'mock' ? source.target : (source.url || source.target) }),
-      source.kind && el('small', { className: 'src-kw', textContent: `Keywords: ${keywordsText(source)}` })),
-    el('div', { className: 'item-actions' }, source.kind && source.kind !== 'mock' && edit, remove || null, toggle || null));
-
-  const postings = source.kind ? postingsDisclosure(source) : null;
-  const item = el('li', { className: 'src' }, head, postings);
+  item.append(line);
   item.dataset.off = String(source.enabled === false);
-  edit.onclick = () => {
-    const form = sourceForm(source, {
-      close: () => { form.replaceWith(head); edit.focus(); },
-      saved: (next) => { replace(next); forgetPostings(source.id); status.textContent = `${next.name} updated.`; render(); changed(); },
-    });
-    head.replaceWith(form);
-  };
   return item;
 }
 
 /** "View postings": what the source would offer a run right now. */
-function postingsDisclosure(source) {
-  const body = el('div', { className: 'postings' });
-  const details = el('details', { className: 'more postings-more' },
-    el('summary', { textContent: 'View postings' }), body);
-  details.ontoggle = async () => {
-    if (!details.open || body.dataset.loaded) return;
-    body.replaceChildren(el('p', { className: 'hint', textContent: 'Loading postings…' }));
-    try {
-      const list = await loadPostings(source.id);
-      body.dataset.loaded = '1';
-      if (!list.length) {
-        body.replaceChildren(el('p', { className: 'hint', textContent: source.keywords?.length ? `No open postings match “${source.keywords.join(', ')}” right now.` : 'No open postings right now.' }));
-        return;
-      }
-      const rows = list.map((p) => el('li', {},
-        el('span', { className: 'posting' }, ...postingLine(p)),
-        p.url && /^https?:\/\//.test(p.url) && el('a', { className: 'btn btn-sm btn-quiet', href: p.url, target: '_blank', rel: 'noopener noreferrer', ariaLabel: `Open ${p.title} in a new tab` }, icon(ICONS.external, 12), 'Open')));
-      const shown = el('ul', { className: 'posting-list' }, rows.slice(0, 6));
-      body.replaceChildren(el('p', { className: 'hint', textContent: `${list.length} open posting${list.length === 1 ? '' : 's'} match${list.length === 1 ? 'es' : ''}.` }), shown);
-      if (rows.length > 6) {
-        const more = el('button', { type: 'button', className: 'link', textContent: `Show all ${rows.length}` });
-        more.onclick = () => { shown.append(...rows.slice(6)); more.remove(); rows[6].querySelector('a, .posting')?.focus?.(); };
-        body.append(more);
-      }
-    } catch (error) {
-      body.replaceChildren(el('p', { className: 'field-err', textContent: problem(error, 'postings for this source') }));
+async function postingsDialog(source, opener) {
+  const m = modal({ title: `${source.name} postings`, lead: `Keywords: ${keywordsText(source)}` });
+  const body = el('div', { className: 'postings' }, el('p', { className: 'hint', textContent: 'Loading postings…' }));
+  const close = el('button', { type: 'submit', className: 'btn btn-primary', textContent: 'Close' });
+  m.body.append(body);
+  m.foot.append(el('span', { className: 'push' }), close);
+  m.dialog.addEventListener('close', () => opener.focus());
+  m.open();
+  close.focus();
+  try {
+    const list = await loadPostings(source.id);
+    if (!list.length) {
+      body.replaceChildren(el('p', { className: 'hint', textContent: source.keywords?.length ? `No open postings match “${source.keywords.join(', ')}” right now.` : 'No open postings right now.' }));
+      return;
     }
-  };
-  return details;
+    body.replaceChildren(
+      el('p', { className: 'hint', textContent: `${list.length} open posting${list.length === 1 ? '' : 's'} match${list.length === 1 ? 'es' : ''}.` }),
+      el('ul', { className: 'posting-list' }, list.map((p) => el('li', {},
+        el('span', { className: 'posting' }, ...postingLine(p)),
+        p.url && /^https?:\/\//.test(p.url) && el('a', { className: 'btn btn-sm btn-quiet', href: p.url, target: '_blank', rel: 'noopener noreferrer', ariaLabel: `Open ${p.title} in a new tab` }, icon(ICONS.external, 12), 'Open')))));
+  } catch (error) {
+    body.replaceChildren(el('p', { className: 'field-err', textContent: problem(error, 'postings for this source') }));
+  }
 }
 
 /** Add (source null) or edit a source. The server checks a board exists before saving. */
@@ -206,7 +366,7 @@ function sourceForm(source, { close, saved }) {
     }));
   }
   setKind(kind);
-  target.onblur = () => { if (kind !== 'url' && target.value) target.value = tokenOf(kind, target.value); };
+  target.onblur = () => { if (BOARDS.includes(kind) && target.value) target.value = tokenOf(kind, target.value); };
 
   const save = el('button', { type: 'button', className: 'btn btn-sm btn-primary', textContent: source ? 'Save' : 'Add source' });
   const cancel = el('button', { type: 'button', className: 'btn btn-sm', textContent: 'Cancel' });
@@ -216,7 +376,8 @@ function sourceForm(source, { close, saved }) {
     target.value = value;
     const bad = !value ? (kind === 'url' ? 'Paste the posting’s link.' : 'Enter the board token.')
       : kind === 'url' && !/^https?:\/\/\S+\.\S+/.test(value) ? 'Enter a full link starting with https://'
-      : kind !== 'url' && !/^[\w-]+$/.test(value) ? 'A board token is letters, numbers and dashes only.' : null;
+      : kind === 'search' && value.length > 120 ? 'Keep it to 120 characters or fewer.'
+      : BOARDS.includes(kind) && !/^[\w-]+$/.test(value) ? 'A board token is letters, numbers and dashes only.' : null;
     targetField.setError(bad);
     if (bad) { target.focus(); return; }
     const body = {
