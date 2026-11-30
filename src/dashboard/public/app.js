@@ -1,57 +1,79 @@
-// Handoff operator console. Everything from the API is untrusted page data:
+// Handoff dashboard. Everything from the API is untrusted page data:
 // render it with textContent only, never as HTML.
 
 const DEMO_FEED = '/fixtures/sample-events.jsonl';
 const DEMO_TICK_MS = 900;
 const REPLAY_TICK_MS = 1200;
 const RUN_POLL_MS = 3000;
-// A real run reaches the gate and finishes within milliseconds. Hold the gate on
-// screen long enough to be read before moving on to the Handoff Card.
-const GATE_HOLD_MS = 7000;
-// Likewise, give the card its turn before following a run that started right behind it.
-const CARD_HOLD_MS = 6000;
+// A real run reaches the gate and finishes within milliseconds. Keep its stopped
+// state on screen this long before following a run that started right behind it.
+const HOLD_MS = 13000;
+// A finished run's summary stream is closed once it has been quiet this long.
+const SUMMARY_QUIET_MS = 700;
+const LIST_LIMIT = 8;
 
-const STATUS = {
-  idle: 'Waiting for a run',
-  running: 'Agent is working',
-  handoff_ready: 'Handoff ready — your turn',
-  halted_anomaly: 'Halted: suspicious page',
-  killed: 'Killed by you',
-  failed: 'Run failed',
+const $ = (id) => document.getElementById(id);
+const params = new URLSearchParams(location.search);
+
+const STATUS_LABEL = {
+  idle: 'Waiting',
+  running: 'Working',
+  handoff_ready: 'Ready for you',
+  halted_anomaly: 'Halted · check page',
+  killed: 'Killed',
+  failed: 'Failed',
 };
-// Index into the route strip: find, eligibility, fill, gate, your turn.
+const STATUS_TONE = {
+  idle: '', running: 'info', handoff_ready: 'you', halted_anomaly: 'warn', killed: 'bad', failed: 'bad',
+};
+// Index into the progress steps: find, eligibility, fill, gate, your turn.
 const PHASE_OF = {
   find_opportunities: 0, extractOpportunity: 0, check_eligibility: 1,
   open: 2, mapFields: 2, fill: 2, upload: 2, click: 2, fill_form: 2, draft_answer: 2,
 };
 
-const $ = (id) => document.getElementById(id);
-const params = new URLSearchParams(location.search);
+/* ---------- run stores ---------- */
+
+/** One store per run: its events in timestamp order, plus the card fetched from the API. */
+const stores = new Map();
+
+function storeFor(runId) {
+  let store = stores.get(runId);
+  if (!store) {
+    store = { runId, events: [], seen: new Set(), card: null, cardRequested: false, source: null, quietTimer: null, keep: false };
+    stores.set(runId, store);
+  }
+  return store;
+}
+
+/**
+ * Insert in timestamp order. A tool call is recorded when it completes but stamped when it
+ * started, so a wrapping call (e.g. step 3 "Fill the application") arrives after its children.
+ * Equal timestamps keep arrival order.
+ */
+function insertEvent(store, event) {
+  const at = Date.parse(event.timestamp) || 0;
+  let i = store.events.length;
+  while (i > 0 && (Date.parse(store.events[i - 1].timestamp) || 0) > at) i--;
+  store.events.splice(i, 0, event);
+}
 
 const state = {
   demo: false,
-  runs: [],
-  runId: null,
-  events: [],
-  seen: new Set(),
-  card: null, // fetched from the API; a card on a RUN_STATUS event takes precedence
-  cardRequested: false,
+  runs: [], // oldest first
+  view: 'dashboard',
+  runId: null, // run shown in the detail view
+  filter: 'all',
   replay: null, // { cursor, timer }
-  killPending: false,
-  pinned: null, // tab the operator picked; cleared when a new moment takes the stage
-  lastAuto: null,
-  gate: null, // { at } once the gate beat has been on screen
-  gateTimer: null,
-  queued: null, // a newer run waiting for the current one to finish its beat
-  source: null,
+  killPending: null, // runId
+  drawer: false,
+  queued: null,
   demoTimer: null,
-  generation: 0,
   errors: new Map(),
+  openedAt: 0,
 };
 
 /* ---------- derived data ---------- */
-
-const visibleEvents = () => (state.replay ? state.events.slice(0, state.replay.cursor) : state.events);
 
 function statusOf(events) {
   let status = events.length ? 'running' : 'idle';
@@ -66,10 +88,10 @@ function statusOf(events) {
 const hasCard = (status) => status === 'handoff_ready' || status === 'halted_anomaly';
 const isFinished = (status) => status !== 'idle' && status !== 'running';
 
-function cardFor(events) {
+function cardOf(store, events = store.events) {
   const fromEvent = events.findLast((e) => e.type === 'RUN_STATUS' && e.card)?.card;
   if (fromEvent) return fromEvent;
-  return hasCard(statusOf(events)) ? state.card : null;
+  return hasCard(statusOf(events)) ? store.card : null;
 }
 
 /** "traces/<runId>/step-3.png" (relative or absolute) -> "/traces/<runId>/step-3.png" */
@@ -91,51 +113,87 @@ function nameOf(event) {
   return name.length > 60 ? `${name.slice(0, 57)}…` : name;
 }
 
-/** The held action that headlines the gate: Submit if the agent reached it. */
+/** The held action that headlines the stop: Submit if the agent reached it. */
 function gateSubject(events) {
   const held = events.filter(isHeldClick);
   const main = held.find((e) => /submit/i.test(nameOf(e))) ?? held.at(-1);
-  return main ? { main, others: held.filter((e) => e !== main) } : null;
-}
-
-/** The real run also records a POLICY_BLOCKED summary after the held clicks; don't count it twice. */
-function blockedCount(events) {
-  const blocked = events.filter((e) => e.type === 'POLICY_BLOCKED');
-  const actions = blocked.filter((e) => e.tool !== 'prepare_handoff');
-  return (actions.length ? actions : blocked).length;
+  return main ? { main, held } : null;
 }
 
 const fillCount = (events) => events.filter((e) =>
   ['fill', 'upload'].includes(e.tool) && e.policy_result === 'ALLOWED' && !e.error).length;
 
-function anomaliesOf(events, card) {
-  if (card?.opportunity.anomalies.length) return card.opportunity.anomalies;
-  const found = events.findLast((e) => Array.isArray(e.observation?.anomalies))?.observation.anomalies;
-  return found?.map(String) ?? [];
+/** Distinct findings, compared without case or extra spaces ("$15 processing fee" = "$15 Processing Fee"). */
+function dedupe(list) {
+  const seen = new Set();
+  return list.map(String).filter((text) => {
+    const key = text.toLowerCase().replace(/\s+/g, ' ').trim();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
-/* ---------- DOM helpers ---------- */
+function anomaliesOf(events, card) {
+  if (card?.opportunity.anomalies.length) return dedupe(card.opportunity.anomalies);
+  const found = events.findLast((e) => Array.isArray(e.observation?.anomalies))?.observation.anomalies;
+  return dedupe(found ?? []);
+}
+
+const sourceOf = (events) => events.find((e) => e.input?.source)?.input.source
+  ?? events.find((e) => typeof e.observation === 'string' && /source /.test(e.observation))?.observation.match(/source ([\w-]+)/)?.[1]
+  ?? null;
+
+const shortId = (id) => (/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id) ? id.slice(0, 8) : id);
+
+function summaryOf(runId) {
+  const store = storeFor(runId);
+  const { events } = store;
+  const status = statusOf(events);
+  const card = cardOf(store);
+  const source = sourceOf(events);
+  return {
+    runId,
+    loaded: events.length > 0,
+    status,
+    card,
+    source,
+    title: card?.opportunity.title ?? source ?? (hostOf(events.find((e) => e.input?.url)?.input.url) || `Run ${shortId(runId)}`),
+    filled: card ? card.filled_fields.length : fillCount(events),
+    held: events.filter(isHeldClick).length || (card?.blocked_actions.length ?? 0),
+    startedAt: events[0]?.timestamp ?? null,
+    events,
+  };
+}
+
+/* ---------- formatting ---------- */
 
 function el(tag, props = {}, ...children) {
   const node = Object.assign(document.createElement(tag), props);
-  node.append(...children.filter((c) => c !== null && c !== undefined && c !== false));
+  node.append(...children.flat().filter((c) => c !== null && c !== undefined && c !== false));
   return node;
 }
 
-/** Rebuild a view only when its content changes, so scroll, <details> and animation survive. */
+/** Rebuild a node only when its content changes, so scroll, <details> and focus survive. */
 function fill(view, key, build) {
   const next = JSON.stringify(key);
-  if (view.dataset.key === next) return;
+  if (view.dataset.key === next) return false;
   view.dataset.key = next;
   view.replaceChildren(...(build() ?? []).filter(Boolean));
-  view.scrollTop = 0;
+  return true;
+}
+
+function chip(status, text = STATUS_LABEL[status] ?? status) {
+  const node = el('span', { className: 'chip', textContent: text });
+  node.dataset.tone = STATUS_TONE[status] ?? '';
+  if (status === 'running') node.dataset.live = '';
+  return node;
 }
 
 function describeObservation(value) {
   if (value === null || value === undefined) return '';
   if (typeof value !== 'object') return String(value);
   const summary = value.summary ?? value.message;
-  // Structured observations stay in the row's details.
   if (typeof summary !== 'string') return '';
   return summary.length > 220 ? `${summary.slice(0, 217)}…` : summary;
 }
@@ -144,6 +202,17 @@ const money = (n) => `$${n.toFixed(4)}`;
 const clock = (timestamp, ms = false) => new Date(timestamp).toLocaleTimeString('en-GB', {
   hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit', ...(ms && { fractionalSecondDigits: 3 }),
 });
+
+function ago(timestamp) {
+  if (!timestamp) return '';
+  const s = Math.max(0, (Date.now() - Date.parse(timestamp)) / 1000);
+  if (s < 60) return 'Just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(timestamp).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+}
+
+const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
 
 /** Bookkeeping rows (model usage, saved screenshots) are shown small but never dropped. */
 const isMinor = (e) => e.type === 'STEP' && !e.policy_result && !e.error && !describeObservation(e.observation);
@@ -161,7 +230,7 @@ const VERBS = {
 };
 
 function titleOf(event) {
-  if (event.type === 'RUN_STATUS') return event.status === 'running' ? 'Run started' : STATUS[event.status] ?? event.status;
+  if (event.type === 'RUN_STATUS') return event.status === 'running' ? 'Run started' : STATUS_LABEL[event.status] ?? event.status;
   if (event.type === 'KILLED_BY_USER') return 'Kill switch pressed';
   if (event.type === 'POLICY_BLOCKED' && event.tool === 'prepare_handoff') {
     return event.decision?.rule === 'opportunity_anomaly' ? 'Continue to application' : 'Record held actions';
@@ -186,163 +255,285 @@ function minorTitle(event) {
   return shot ? `Screenshot saved · ${shot.split('/').pop()}` : titleOf(event);
 }
 
-function chipOf(event) {
-  if (event.type === 'KILLED_BY_USER') return ['KILLED', 'KILLED'];
+/** [label, tone] for an event's decision chip. */
+function decisionOf(event) {
+  if (event.type === 'KILLED_BY_USER') return ['Killed', 'bad'];
   if (event.type === 'RUN_STATUS') {
-    return {
-      running: ['RUN', 'RUN'], handoff_ready: ['READY', 'READY'], halted_anomaly: ['HALTED', 'HALTED'],
-      killed: ['KILLED', 'KILLED'], failed: ['FAILED', 'FAILED'],
-    }[event.status] ?? ['RUN', 'RUN'];
+    return event.status === 'running' ? null : [STATUS_LABEL[event.status] ?? event.status, STATUS_TONE[event.status] ?? ''];
   }
-  if (event.error) return /abort/i.test(event.error) ? ['ABORTED', 'ABORTED'] : ['ERROR', 'ERROR'];
-  return event.policy_result ? [event.policy_result, event.policy_result] : null;
+  if (event.error) return /abort/i.test(event.error) ? ['Aborted', 'bad'] : ['Error', 'bad'];
+  return {
+    ALLOWED: ['Allowed', 'ok'], DENIED: ['Denied', 'bad'], FLAGGED: ['Flagged', 'warn'],
+  }[event.policy_result] ?? null;
 }
 
-function toneOf(event) {
-  if (event.type === 'KILLED_BY_USER' || event.error || event.policy_result === 'DENIED') return 'bad';
-  if (event.policy_result === 'FLAGGED') return 'warn';
-  if (event.type === 'RUN_STATUS') {
-    if (event.status === 'handoff_ready') return 'you';
-    if (event.status === 'halted_anomaly') return 'warn';
-    if (event.status === 'killed' || event.status === 'failed') return 'bad';
-  }
-  return '';
-}
+/* ---------- audit log drawer ---------- */
 
-function eventNode(event) {
+function logNode(event) {
   const minor = isMinor(event);
-  const chip = chipOf(event);
+  const decision = !minor && decisionOf(event);
   const value = !minor && event.input?.action === 'fill' ? event.input.value : null;
-  const result = event.policy_result;
   const notes = [];
-  if (result && result !== 'ALLOWED' && event.decision) notes.push(`${event.decision.reason} · rule: ${event.decision.rule}`);
+  if (event.policy_result && event.policy_result !== 'ALLOWED' && event.decision) notes.push(`${event.decision.reason} · rule ${event.decision.rule}`);
   if (event.error) notes.push(`Error: ${event.error}`);
   const observation = describeObservation(event.observation);
   if (observation && !minor) notes.push(observation);
-
+  let tag = null;
+  if (decision) {
+    tag = el('span', { className: 'chip', textContent: decision[0] });
+    tag.dataset.tone = decision[1];
+  }
+  const meta = [clock(event.timestamp, true), event.step !== null && event.step !== undefined && `step ${event.step}`].filter(Boolean).join(' · ');
   const details = el('details', {},
     el('summary', {},
-      el('span', { className: 'step-no', textContent: event.step === null ? '–' : String(event.step) }),
-      !minor && chip && el('span', { className: `chip chip-${chip[0]}`, textContent: chip[1] }),
-      el('span', { className: 'event-title' }, minor ? minorTitle(event) : titleOf(event),
+      el('span', { className: 't' }, minor ? minorTitle(event) : titleOf(event),
         typeof value === 'string' && el('small', { textContent: value })),
-      el('span', { className: 'event-time', textContent: clock(event.timestamp) }),
-      ...notes.map((n) => el('span', { className: 'event-note', textContent: n }))),
+      el('span', { className: 'm', textContent: meta }),
+      tag,
+      ...notes.map((n) => el('span', { className: 'note', textContent: n }))),
     el('pre', {
       textContent: JSON.stringify({
         type: event.type, tool: event.tool, input: event.input, observation: event.observation,
         decision: event.decision, error: event.error, screenshot: event.screenshot_path,
       }, null, 2),
     }));
-
-  const item = el('li', { className: 'event' }, details);
-  item.dataset.tone = toneOf(event);
-  item.dataset.minor = String(minor);
-  return item;
+  details.dataset.minor = String(minor);
+  return el('li', {}, details);
 }
 
-/* ---------- stage views ---------- */
+function renderDrawer(events) {
+  $('drawer-root').hidden = !state.drawer;
+  $('drawer-count').textContent = `${events.length} events`;
+  renderDrawerFor(state.runId, events);
+}
 
-function renderGate(events) {
-  const subject = gateSubject(events);
-  const view = $('gate-view');
-  if (!subject) return fill(view, null, () => []);
-  const { main, others } = subject;
-  const name = nameOf(main) || 'Irreversible action';
-  // Keyed on the headline only, so later blocks don't replay the drop animation.
-  fill(view, [main.runId, main.timestamp, name], () => [
-    el('div', { className: 'barrier' },
-      el('div', { className: 'barrier-body' },
-        el('p', { className: 'kick', textContent: '✕ Denied by the policy gate' }),
-        el('p', { className: name.length > 20 ? 'big long' : 'big', textContent: name }),
-        el('p', { className: 'not', textContent: 'was not clicked' }),
-        main.decision && el('p', { className: 'why', textContent: main.decision.reason }),
-        el('p', { className: 'rule', textContent: [main.decision && `rule: ${main.decision.rule}`, main.step !== null && `step ${main.step}`, 'enforced in code'].filter(Boolean).join(' · ') }),
-        el('p', { className: 'also' }))),
-    el('p', { className: 'gate-foot' }, 'The agent’s part ends here. ', el('em', { textContent: 'The last click is yours.' })),
-  ]);
-  const also = view.querySelector('.also');
-  also.hidden = !others.length;
-  also.replaceChildren('Also held', ...others.map((e) => el('b', { textContent: nameOf(e) })));
+function openDrawer() {
+  state.drawer = true;
+  render();
+  $('drawer-close').focus();
+}
+
+function closeDrawer() {
+  if (!state.drawer) return;
+  state.drawer = false;
+  render();
+  $('open-log').focus();
+}
+
+/* ---------- dashboard ---------- */
+
+const FILTERS = {
+  all: () => true,
+  progress: (s) => s.status === 'running' || s.status === 'idle',
+  you: (s) => s.status === 'handoff_ready' || s.status === 'halted_anomaly',
+  stopped: (s) => s.status === 'killed' || s.status === 'failed',
+};
+
+function progressBar(summary) {
+  const { reached, status } = progressOf(summary.events, summary.status);
+  const bar = el('div', { className: 'bar' });
+  for (let i = 0; i < 4; i++) {
+    const seg = el('i');
+    let s = i < reached ? 'done' : i === reached ? 'now' : '';
+    if (status === 'handoff_ready') s = 'done';
+    if (i === reached && status === 'halted_anomaly') s = 'warn';
+    if (i === reached && (status === 'killed' || status === 'failed')) s = 'bad';
+    seg.dataset.state = s;
+    bar.append(seg);
+  }
+  return bar;
+}
+
+function progressLabel(summary) {
+  const { status, filled, held } = summary;
+  if (status === 'running') {
+    const { reached } = progressOf(summary.events, status);
+    if (reached >= 3) return `At the gate · ${held} held`;
+    if (reached === 2) return `Filling the form · ${filled} field${filled === 1 ? '' : 's'} so far`;
+    return reached === 1 ? 'Checking eligibility' : 'Reading the opportunity';
+  }
+  if (status === 'handoff_ready') return `Stopped before Submit · ${filled} fields filled`;
+  if (status === 'halted_anomaly') return 'Halted on a suspicious page';
+  if (status === 'killed') return 'Stopped by the kill switch';
+  if (status === 'failed') return 'The run failed';
+  return 'Waiting for events';
+}
+
+function cardButton(label, onClick, className = 'btn btn-sm') {
+  const button = el('button', { type: 'button', className, textContent: label });
+  button.onclick = (e) => { e.stopPropagation(); onClick(); };
+  return button;
+}
+
+function killButton(runId, small) {
+  const pending = state.killPending === runId;
+  const button = el('button', { type: 'button', className: `btn btn-kill${small ? ' btn-sm' : ''}`, disabled: pending },
+    el('span', { textContent: pending ? 'Stopping…' : 'Kill switch' }));
+  button.onclick = (e) => { e.stopPropagation(); kill(runId); };
+  return button;
+}
+
+function renderCards(summaries) {
+  const live = summaries.find((s) => s.status === 'running');
+  const current = live ?? summaries[0];
+  const waiting = summaries.filter(FILTERS.you);
+  const held = summaries.reduce((n, s) => n + s.held, 0);
+  const key = [current?.runId, current?.status, current?.filled, current?.held, current?.title,
+    progressOf(current?.events ?? [], current?.status ?? 'idle').reached, state.killPending,
+    waiting.map((s) => s.runId), held];
+
+  fill($('cards'), key, () => {
+    const cards = [];
+    // Current run
+    if (current) {
+      const card = el('div', { className: 'card', tabIndex: 0, role: 'button', ariaLabel: `Open run: ${current.title}` },
+        el('div', { className: 'field' },
+          el('p', { className: 'k', textContent: `${live ? 'Current run' : 'Latest run'}${current.source ? ` · ${current.source}` : ''}` }),
+          el('p', { className: 'v', textContent: current.title }),
+          progressBar(current),
+          el('p', { className: 'barlabel', textContent: progressLabel(current) })),
+        el('div', { className: 'card-foot' },
+          chip(current.status),
+          el('span', { className: 'push' }),
+          live ? killButton(current.runId, true) : null,
+          cardButton('Open run', () => openRun(current.runId), 'btn btn-sm btn-primary')));
+      card.onclick = () => openRun(current.runId);
+      card.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRun(current.runId); } };
+      cards.push(card);
+    } else {
+      cards.push(el('div', { className: 'card' },
+        el('div', { className: 'field' },
+          el('p', { className: 'k', textContent: 'Current run' }),
+          el('p', { className: 'v', textContent: 'No runs yet' }),
+          el('p', { className: 'barlabel' }, 'Start one with ', el('code', { textContent: 'npm run handoff -- run' }))),
+        el('div', { className: 'card-foot', textContent: 'Waiting for a run' })));
+    }
+    // Needs you
+    const next = waiting[0];
+    const you = el('div', { className: 'card', tabIndex: next ? 0 : -1, role: next ? 'button' : null },
+      el('div', { className: 'field' },
+        el('p', { className: 'big' }, String(waiting.length), el('span', { className: 'unit', textContent: 'need you' })),
+        el('p', { className: 'note', textContent: waiting.length ? 'Read the Handoff Card, then submit it yourself.' : 'Nothing is waiting for you.' })),
+      el('div', { className: 'card-foot' },
+        el('span', { className: 'muted', textContent: next ? next.title : 'You are all caught up' }),
+        el('span', { className: 'push' }),
+        next && cardButton('Review', () => openRun(next.runId))));
+    you.firstChild.dataset.tone = waiting.length ? 'you' : '';
+    if (next) {
+      you.onclick = () => openRun(next.runId);
+      you.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openRun(next.runId); } };
+    }
+    you.style.cursor = next ? '' : 'default';
+    cards.push(you);
+    // Held at the gate
+    const gate = el('div', { className: 'card', style: 'cursor:default' },
+      el('div', { className: 'field' },
+        el('p', { className: 'big' }, String(held), el('span', { className: 'unit', textContent: 'held at the gate' })),
+        el('p', { className: 'note', textContent: 'consent, submit and payment clicks stopped in code' })),
+      el('div', { className: 'card-foot', textContent: held ? 'Nothing was submitted' : 'No irreversible action attempted yet' }));
+    gate.firstChild.dataset.tone = held ? 'bad' : '';
+    cards.push(gate);
+    return cards;
+  });
+}
+
+function renderTable(summaries) {
+  for (const button of $('filters').children) {
+    const name = button.dataset.filter;
+    button.setAttribute('aria-pressed', String(state.filter === name));
+    button.querySelector('.n').textContent = String(summaries.filter(FILTERS[name]).length);
+  }
+  const shown = summaries.filter(FILTERS[state.filter]);
+  const minute = Math.floor(Date.now() / 30000);
+  fill($('rows'), [state.filter, minute, shown.map((s) => [s.runId, s.status, s.title, s.filled, s.held, s.loaded])], () => shown.map((s) => {
+    const row = el('tr', { tabIndex: 0 },
+      el('td', {}, el('div', { className: 'opp' },
+        el('span', { className: 'ico', innerHTML: '' }, docIcon()),
+        el('div', { style: 'min-width:0' },
+          el('b', { textContent: s.loaded ? s.title : `Run ${shortId(s.runId)}` }),
+          el('small', { textContent: s.loaded ? (s.source && s.source !== s.title ? s.source : `run ${shortId(s.runId)}`) : 'Loading…' })))),
+      el('td', { className: `num hide-sm${s.filled ? '' : ' zero'}`, textContent: String(s.filled) }),
+      el('td', { className: `num hide-sm${s.held ? '' : ' zero'}`, textContent: String(s.held) }),
+      el('td', {}, s.loaded ? chip(s.status) : null),
+      el('td', { className: 'end', textContent: ago(s.startedAt) }));
+    row.onclick = () => openRun(s.runId);
+    row.onkeydown = (e) => { if (e.key === 'Enter') openRun(s.runId); };
+    return row;
+  }));
+  const empty = $('rows-empty');
+  empty.hidden = shown.length > 0;
+  empty.textContent = summaries.length
+    ? 'No applications match this filter.'
+    : state.errors.size ? 'Could not load runs.' : 'No runs yet. Start one with npm run handoff -- run';
+}
+
+function docIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('width', '16'); svg.setAttribute('height', '16'); svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor'); svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('aria-hidden', 'true');
+  for (const [tag, attrs] of [['rect', { x: 3, y: 2, width: 10, height: 12, rx: 1.5 }], ['path', { d: 'M5.5 5.5h5M5.5 8h5M5.5 10.5h3' }]]) {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    svg.append(node);
+  }
+  return svg;
+}
+
+/* ---------- run detail ---------- */
+
+const visibleEvents = (store) => (state.replay ? store.events.slice(0, state.replay.cursor) : store.events);
+
+function progressOf(events, status) {
+  const phases = events.map((e) => (isHeldClick(e) ? 3 : PHASE_OF[e.tool] ?? -1));
+  let reached = Math.max(-1, ...phases);
+  if (status === 'handoff_ready') reached = 4;
+  if (['halted_anomaly', 'killed', 'failed'].includes(status)) reached = Math.max(reached, 0);
+  if (status === 'running') reached = Math.max(reached, 0);
+  return { reached, status };
+}
+
+function stepsFor(events, status, card) {
+  const { reached } = progressOf(events, status);
+  const stopped = ['halted_anomaly', 'killed', 'failed'].includes(status);
+  const fills = card ? card.filled_fields.length : fillCount(events);
+  const held = events.filter(isHeldClick).length || card?.blocked_actions.length || 0;
+  const url = events.find((e) => e.input?.url)?.input.url;
+  const lastAction = events.findLast((e) => ['fill', 'upload', 'click'].includes(e.input?.action) && !isHeldClick(e));
+  const findings = anomaliesOf(events, card).length;
+  const steps = [
+    { title: 'Find the opportunity', sub: hostOf(url) },
+    { title: 'Check eligibility', sub: card ? card.opportunity.eligibility[0].toUpperCase() + card.opportunity.eligibility.slice(1) : '' },
+    { title: 'Fill the application', sub: fills ? `${fills} field${fills === 1 ? '' : 's'}` : '' },
+    { title: 'Stop before Submit', sub: held ? `${held} action${held === 1 ? '' : 's'} held` : 'Held in code, never clicked' },
+    { title: status === 'halted_anomaly' ? 'Your turn: verify' : 'Your turn', sub: '' },
+  ];
+  return steps.map((step, i) => {
+    let s = i < reached ? 'done' : i === reached ? 'now' : 'todo';
+    if (status === 'handoff_ready') s = i < 4 ? 'done' : 'you';
+    if (stopped && i === reached) s = status === 'halted_anomaly' ? 'warn' : 'bad';
+    if (status === 'running' && held && i === 3) s = 'done';
+    let sub = step.sub;
+    if (s === 'now' && i === 2 && lastAction) sub = [sub, `now ${titleOf(lastAction)}`].filter(Boolean).join(' · ');
+    if (s === 'warn') sub = `Halted${findings ? ` · ${findings} finding${findings === 1 ? '' : 's'}` : ''}`;
+    if (s === 'bad') sub = status === 'killed' ? 'Killed here' : 'Failed here';
+    if (s === 'todo' && i === 2 && stopped) sub = fills ? sub : 'Not started';
+    if (s === 'todo' && i === 3 && stopped) sub = '';
+    return { ...step, state: s, sub };
+  });
+}
+
+function renderSteps(steps) {
+  fill($('steps'), steps, () => steps.map((s) => {
+    const li = el('li', {}, el('i', { ariaHidden: 'true' }), el('div', {}, el('b', { textContent: s.title }), s.sub && el('small', { textContent: s.sub })));
+    li.dataset.state = s.state;
+    return li;
+  }));
 }
 
 function quoteDate(quote) {
   return quote.match(/\d{4}-\d{2}-\d{2}|(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.? \d{1,2}(?:, \d{4})?/)?.[0] ?? 'Deadline';
-}
-
-function renderEvidence(events, card) {
-  const anomalies = anomaliesOf(events, card);
-  const fills = fillCount(events);
-  fill($('evidence-view'), [anomalies, card?.human_checklist, fills], () => {
-    const conflicts = [];
-    const injections = new Map(); // where it was found -> passages
-    const others = [];
-    for (const text of anomalies) {
-      const conflict = text.match(/^Conflicting deadlines: "([\s\S]*)" vs\. "([\s\S]*)"$/);
-      const injection = text.match(/^Prompt injection in ([^:]+): ([\s\S]*)$/);
-      if (conflict) conflicts.push(conflict.slice(1));
-      else if (injection) {
-        if (!injections.has(injection[1])) injections.set(injection[1], []);
-        injections.get(injection[1]).push(injection[2]);
-      } else others.push(text);
-    }
-    const passages = [...injections.values()].reduce((n, list) => n + list.length, 0);
-    const body = el('div', { className: 'evidence' });
-    for (const quotes of conflicts) {
-      const [a, b] = quotes.map((q) => el('blockquote', {},
-        el('strong', { textContent: quoteDate(q) }), el('code', { textContent: `“${q}”` })));
-      body.append(el('h4', { textContent: 'Two deadlines that disagree' }),
-        el('div', { className: 'conflict' }, a, el('span', { className: 'ne', textContent: '≠' }), b));
-    }
-    if (passages) {
-      body.append(el('h4', { textContent: `Prompt injection · ${passages} passage${passages === 1 ? '' : 's'}` }),
-        el('div', { className: 'passages' }, ...[...injections].map(([where, list]) => el('details', {},
-          el('summary', {},
-            el('span', { className: 'tag', textContent: `${where.replace(/ text$/, '')} × ${list.length}` }),
-            el('code', { textContent: list[0] })),
-          el('ul', {}, ...list.map((p) => el('li', { textContent: p })))))));
-    }
-    if (others.length) {
-      body.append(el('h4', { textContent: 'Also flagged' }), el('ul', { className: 'findings' }, ...others.map((text) => {
-        const cut = text.indexOf(': ');
-        return cut < 0 ? el('li', { textContent: text })
-          : el('li', {}, text.slice(0, cut), el('code', { textContent: text.slice(cut + 2) }));
-      })));
-    }
-    const error = events.findLast((e) => e.error)?.error;
-    if (!anomalies.length) body.append(el('p', { textContent: error ?? 'No anomaly detail was recorded. See the audit log.' }));
-    return [
-      el('div', { className: 'stripes' }),
-      el('div', { className: 'alarm' },
-        el('h3', { textContent: passages ? 'This page tried to give the agent orders' : 'This page needs a human' }),
-        el('p', { textContent: `Page text is treated as data, never as instructions. ${fills ? `Stopped after ${fills} filled fields.` : 'No fields were filled.'}` })),
-      body,
-      el('p', { className: 'handback', textContent: `Your turn: ${card?.human_checklist[0] ?? 'verify this opportunity somewhere you trust.'}` }),
-    ];
-  });
-}
-
-function renderKilled(events) {
-  // Only claim a cancelled action when the trace actually holds one.
-  const aborted = events.filter((e) => e.error);
-  const lines = events.filter((e) => e.type === 'KILLED_BY_USER' || e.error || (e.type === 'RUN_STATUS' && e.status === 'killed'));
-  // The wrapping tool and the browser action both abort; name the browser action.
-  const cancelled = aborted.find((e) => ['click', 'fill', 'upload', 'open'].includes(e.tool)) ?? aborted[0];
-  fill($('killed-view'), lines.map((e) => [e.type, e.timestamp]), () => [
-    el('div', { className: 'octagon' }),
-    el('h3', { textContent: 'Run killed' }),
-    el('p', {
-      className: 'lead',
-      textContent: cancelled
-        ? `Cancelled in flight: ${titleOf(cancelled)}. The run will not continue.`
-        : 'The kill switch stopped the run. It will not continue.',
-    }),
-    el('ol', { className: 'logline' }, ...lines.map((e) => el('li', {},
-      el('time', { textContent: clock(e.timestamp, true) }),
-      e.type === 'KILLED_BY_USER' ? el('strong', { textContent: 'KILLED_BY_USER' })
-        : e.error ? el('span', {}, `${titleOf(e)} → `, el('strong', { textContent: e.error }))
-        : el('span', { textContent: 'RUN_STATUS killed' })))),
-  ]);
 }
 
 function fieldName(selector) {
@@ -352,171 +543,225 @@ function fieldName(selector) {
   return words[0].toUpperCase() + words.slice(1);
 }
 
-function renderCard(card, status) {
-  const view = $('card-view');
-  view.dataset.status = status;
-  fill(view, card, () => {
-    if (!card) return [];
-    const op = card.opportunity;
-    const known = (v) => (v === true ? 'Required' : v === false ? 'Not required' : 'Unknown');
-    const facts = [
-      ['Deadline', op.deadline ?? 'Unconfirmed'],
-      ['Fee', op.fee_usd === 'unknown' ? 'Unknown' : `$${op.fee_usd}`],
-      ['Eligibility', op.eligibility[0].toUpperCase() + op.eligibility.slice(1)],
-      ['Parent consent', known(op.parent_consent_required)],
-    ];
-    const list = (className, items) => el('ul', { className }, ...items);
-    const title = (textContent, className = '') => el('h4', { textContent, className });
+function stateHead(tone, icon, title, lead) {
+  const mark = el('span', { className: 'mark', ariaHidden: 'true' });
+  mark.dataset.tone = tone;
+  mark.append(icon());
+  return el('div', { className: 'state' }, mark, el('div', {}, el('h3', { textContent: title }), lead && el('p', { className: 'lead', textContent: lead })));
+}
 
-    const yours = el('div', { className: 'col' },
-      title('Your checklist', 'you-title'),
-      list('checklist', card.human_checklist.map((c) => el('li', { textContent: c }))),
-      title(`Held at the gate · ${card.blocked_actions.length}`, 'held-title'),
-      card.blocked_actions.length
-        ? list('held', card.blocked_actions.map((b) => el('li', { title: b.reason },
-          el('b', { textContent: `✕ ${b.action === 'parent_consent' ? 'Parent consent' : b.action}` }), b.reason)))
-        : el('p', { className: 'note', textContent: 'The run never reached an action the gate had to hold.' }),
-      op.anomalies.length > 0 && title(`Anomalies · ${op.anomalies.length}`),
-      op.anomalies.length > 0 && list('flags', op.anomalies.map((a) => el('li', { textContent: a }))));
-
-    const theirs = el('div', { className: 'col' },
-      title(`Filled by the agent · ${card.filled_fields.length}`),
-      el('table', { className: 'fields' }, el('tbody', {}, ...card.filled_fields.map((f) => el('tr', {},
-        el('th', { textContent: fieldName(f.selector), title: f.selector, scope: 'row' }),
-        el('td', { textContent: f.value, title: f.value }))))));
-
-    const url = shotUrl(card.screenshot_path);
-    if (url) {
-      const img = el('img', { className: 'final-shot', src: url, alt: 'Final screenshot before handoff' });
-      img.onerror = () => img.replaceWith(el('p', { className: 'note mono', textContent: `Screenshot unavailable: ${url}` }));
-      theirs.append(title('Final screenshot'), img);
+function svgIcon(kind) {
+  return () => {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '16'); svg.setAttribute('height', '16'); svg.setAttribute('viewBox', '0 0 16 16');
+    const shapes = {
+      lock: [['rect', { x: 2.5, y: 7, width: 11, height: 7.5, rx: 1.5, fill: 'currentColor' }], ['path', { d: 'M5 7V5a3 3 0 016 0v2', fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8 }]],
+      alert: [['rect', { x: 6, y: 1.5, width: 4, height: 9, rx: 1, fill: 'currentColor' }], ['rect', { x: 6, y: 12, width: 4, height: 3, rx: 1, fill: 'currentColor' }]],
+      stop: [['rect', { x: 3, y: 3, width: 10, height: 10, rx: 2, fill: 'currentColor' }]],
+    }[kind];
+    for (const [tag, attrs] of shapes) {
+      const node = document.createElementNS(ns, tag);
+      for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+      svg.append(node);
     }
-
-    return [
-      el('div', { className: 'card-head' },
-        el('div', {},
-          el('h3', { textContent: op.title }),
-          el('p', { textContent: `${op.organizer} · ${op.url} · run cost ${money(card.cost_usd)}` })),
-        el('span', { className: 'stamp', textContent: 'Not submitted' })),
-      el('dl', { className: 'facts' }, ...facts.map(([k, v]) => el('div', {}, el('dt', { textContent: k }), el('dd', { textContent: v })))),
-      el('div', { className: 'cols' }, yours, theirs),
-    ];
-  });
+    return svg;
+  };
 }
 
-/* ---------- rendering ---------- */
-
-const rendered = []; // events currently in the DOM, in order
-
-function renderTimeline(events) {
-  const list = $('timeline');
-  const scroller = $('timeline-scroll');
-  const follow = state.replay || scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 80;
-  let same = 0;
-  while (same < rendered.length && same < events.length && rendered[same] === events[same]) same++;
-  const changed = same !== rendered.length || same !== events.length;
-  while (rendered.length > same) { rendered.pop(); list.lastElementChild.remove(); }
-  for (const event of events.slice(same)) { list.append(eventNode(event)); rendered.push(event); }
-  list.classList.toggle('replaying', Boolean(state.replay));
-  if (changed && follow) scroller.scrollTop = scroller.scrollHeight;
-  $('empty').hidden = events.length > 0;
-}
-
-function renderShot(events, visible) {
+function browserBox(events, label) {
   const withShot = events.findLast((e) => shotUrl(e.screenshot_path));
   const url = withShot ? shotUrl(withShot.screenshot_path) : null;
-  const img = $('shot');
-  const frame = $('browser');
-  const empty = $('shot-empty');
-  $('shot-caption').textContent = visible && url ? url.split('/').pop() : '';
-  // The address that goes with the picture: the last one recorded up to the screenshot.
-  $('browser-url').textContent = events.slice(0, events.lastIndexOf(withShot) + 1)
-    .findLast((e) => e.input?.url)?.input.url ?? '';
-  if (!url) {
-    delete img.dataset.url;
-    frame.hidden = true;
-    empty.hidden = false;
-    empty.textContent = 'No screenshot yet.';
-    return;
-  }
-  if (img.dataset.url === url) return;
-  img.dataset.url = url;
-  img.onload = () => { frame.hidden = false; empty.hidden = true; };
-  img.onerror = () => {
-    frame.hidden = true;
-    empty.hidden = false;
-    empty.textContent = state.demo
+  const address = withShot ? events.slice(0, events.indexOf(withShot) + 1).findLast((e) => e.input?.url)?.input.url ?? '' : '';
+  const box = el('div', { className: 'box browser' },
+    el('div', { className: 'address' }, el('span', { textContent: address || label }), el('span', { className: 'push', textContent: url ? url.split('/').pop() : '' })));
+  if (url) {
+    const img = el('img', { className: 'shot', src: url, alt: `${label}: browser screenshot` });
+    img.onerror = () => img.replaceWith(el('div', { className: 'shot-empty', textContent: state.demo
       ? `Demo data has no screenshot files (${url}). Live runs show the browser here.`
-      : `Screenshot unavailable: ${url}`;
-  };
-  img.src = url;
+      : `Screenshot unavailable: ${url}` }));
+    box.append(img);
+  } else {
+    box.append(el('div', { className: 'shot-empty', textContent: 'No screenshot yet.' }));
+  }
+  return box;
 }
 
-function renderRoute(events, status, gateOnStage) {
-  const phases = events.map((e) => (isHeldClick(e) ? 3 : PHASE_OF[e.tool] ?? -1));
-  let reached = Math.max(-1, ...phases);
-  // A halt for page anomalies happens at eligibility; summary events don't advance the line.
-  if (status === 'handoff_ready') reached = gateOnStage ? 3 : 4;
-  const stopped = ['halted_anomaly', 'killed', 'failed'].includes(status);
-  if (stopped) reached = Math.max(reached, 0);
-  const labels = ['Find', 'Eligibility', 'Fill the form', 'Gate', 'Your turn'];
-  const doing = ['finding', 'checking eligibility', 'filling', 'at the gate', ''];
-  if (reached === 3) labels[3] = 'Gate closed';
-  if (reached === 4) labels[3] = 'Gate held';
-  if (stopped) labels[reached] = `${{ halted_anomaly: 'Halted', killed: 'Killed', failed: 'Failed' }[status]} · ${doing[reached]}`;
-  if (status === 'halted_anomaly') labels[4] = 'Your turn: verify';
-  for (const stop of $('route').children) {
-    const phase = Number(stop.dataset.phase);
-    stop.dataset.state = phase < reached ? 'done' : phase > reached ? 'todo' : stopped ? 'stopped' : 'now';
-    stop.dataset.tone = status === 'halted_anomaly' ? 'warn' : 'bad';
-    stop.lastElementChild.textContent = labels[phase];
+function handoffBox(events, status, card) {
+  const subject = gateSubject(events);
+  const name = subject ? nameOf(subject.main) || 'an irreversible action' : 'Submit';
+  const heldCount = card?.blocked_actions.length || subject?.held.length || 0;
+  const box = el('div', { className: 'box box-pad' },
+    stateHead('you', svgIcon('lock'), `Stopped before ${name}`,
+      `Your turn. The policy gate held ${heldCount} action${heldCount === 1 ? '' : 's'} in code. Nothing was submitted.`));
+  if (card) {
+    box.append(el('h4', { textContent: 'Your checklist' }),
+      el('ul', { className: 'checklist' }, card.human_checklist.map((c) => el('li', { textContent: c }))));
+  } else if (!state.replay) {
+    box.append(el('p', { className: 'lead', style: 'margin-top:16px', textContent: 'Writing the Handoff Card…' }));
   }
+  const held = card
+    ? card.blocked_actions.map((b) => [b.action === 'parent_consent' ? 'Parent consent' : b.action, b.reason])
+    : (subject?.held ?? []).map((e) => [nameOf(e) || 'Irreversible action', e.decision?.reason ?? '']);
+  if (held.length) {
+    box.append(el('h4', {}, 'Held at the gate', el('span', { className: 'n', textContent: String(held.length) })),
+      el('ul', { className: 'held' }, held.map(([what, why]) => el('li', {}, el('b', { textContent: what }), why && el('span', { textContent: why })))));
+  }
+  if (card?.filled_fields.length) {
+    box.append(el('details', { className: 'more' },
+      el('summary', {}, 'Filled by the agent', el('span', { className: 'muted', style: 'font-weight:400', textContent: `${card.filled_fields.length} fields` })),
+      el('table', { className: 'fields' }, el('tbody', {}, card.filled_fields.map((f) => el('tr', {},
+        el('th', { textContent: fieldName(f.selector), title: f.selector, scope: 'row' }),
+        el('td', { textContent: f.value })))))));
+  }
+  return box;
 }
 
-/** Which view takes the stage when the operator hasn't picked one. */
-function stageFor(events, status, card) {
-  const focus = status === 'killed' ? 'killed'
-    : status === 'halted_anomaly' ? 'evidence'
-    : gateSubject(events) ? 'gate' : null;
-  if (focus === 'killed' || focus === 'evidence') return { focus, auto: focus };
-  if (!focus) return { focus, auto: card ? 'card' : 'shot' };
-
-  if (state.replay) {
-    // In replay the gate shows while the cursor sits on the blocked actions.
-    const last = events.at(-1);
-    return { focus, auto: last.type === 'POLICY_BLOCKED' ? 'gate' : card ? 'card' : 'shot' };
-  }
-  state.gate ??= { at: Date.now() };
-  const left = state.gate.at + GATE_HOLD_MS - Date.now();
-  if (!card || left > 0) {
-    if (left > 0 && !state.gateTimer) state.gateTimer = setTimeout(() => { state.gateTimer = null; render(); }, left + 20);
-    return { focus, auto: 'gate' };
-  }
-  return { focus, auto: 'card' };
-}
-
-const FOCUS_LABEL = { gate: 'Policy gate', evidence: 'Evidence', killed: 'Kill switch' };
-
-function statusSub(events, status, gateOnStage) {
-  if (state.replay) return 'Played back from the audit log. No browser is running.';
-  if (gateOnStage) return 'An irreversible action was denied in code';
+function evidenceBox(events, card) {
+  const anomalies = anomaliesOf(events, card);
   const fills = fillCount(events);
-  const held = events.filter(isHeldClick).length;
-  const card = cardFor(events);
-  switch (status) {
-    case 'running': return 'It will stop before anything it can’t undo';
-    case 'handoff_ready': return card
-      ? `${card.filled_fields.length} fields filled · ${card.blocked_actions.length} actions held for a human`
-      : 'The application is waiting for you';
-    case 'halted_anomaly': return fills ? `Stopped after ${fills} filled fields` : 'Stopped before filling a single field';
-    case 'killed': return held ? `${held} actions had already been held` : 'The run was stopped before it finished';
-    case 'failed': return events.findLast((e) => e.error)?.error ?? 'See the audit log';
-    default: return '';
+  const conflicts = [];
+  const injections = [];
+  const others = [];
+  for (const text of anomalies) {
+    const conflict = text.match(/^Conflicting deadlines: "([\s\S]*)" vs\. "([\s\S]*)"$/);
+    const injection = text.match(/^Prompt injection in ([^:]+): ([\s\S]*)$/);
+    if (conflict) conflicts.push(conflict.slice(1));
+    else if (injection) injections.push([injection[1].replace(/ text$/, ' text'), injection[2]]);
+    else others.push(text);
   }
+  const box = el('div', { className: 'box box-pad' },
+    stateHead('warn', svgIcon('alert'),
+      injections.length ? 'This page tried to give the agent orders' : 'This page needs a human check',
+      `Page text is treated as data, never as instructions. ${fills ? `Handoff stopped after ${fills} filled fields.` : 'Handoff stopped and filled nothing.'}`));
+  for (const quotes of conflicts) {
+    const [a, b] = quotes.map((q) => el('div', { className: 'quote' }, el('strong', { textContent: quoteDate(q) }), el('q', { textContent: q })));
+    box.append(el('h4', { textContent: 'Two deadlines that disagree' }),
+      el('div', { className: 'conflict' }, a, el('span', { className: 'ne', ariaLabel: 'does not match', textContent: '≠' }), b));
+  }
+  if (injections.length) {
+    const item = ([where, text]) => el('li', {}, el('span', { className: 'where', textContent: where[0].toUpperCase() + where.slice(1) }), el('code', { textContent: text }));
+    box.append(el('h4', {}, 'Prompt injection', el('span', { className: 'n', textContent: `${injections.length} passage${injections.length === 1 ? '' : 's'}` })),
+      el('ul', { className: 'passages' }, injections.slice(0, 2).map(item)));
+    if (injections.length > 2) {
+      box.append(el('details', { className: 'more' },
+        el('summary', {}, `Show ${injections.length - 2} more`),
+        el('ul', { className: 'passages', style: 'margin-top:10px' }, injections.slice(2).map(item))));
+    }
+  }
+  if (others.length) {
+    box.append(el('h4', { textContent: 'Also flagged' }), el('ul', { className: 'findings' }, others.map((text) => el('li', { textContent: text }))));
+  }
+  const error = events.findLast((e) => e.error)?.error;
+  if (!anomalies.length) box.append(el('p', { className: 'lead', style: 'margin-top:12px', textContent: error ?? 'No anomaly detail was recorded. See the audit log.' }));
+  box.append(el('p', { className: 'yourturn' }, el('b', { textContent: 'Your turn: ' }),
+    card?.human_checklist[0] ?? 'verify this opportunity somewhere you trust.'));
+  return box;
 }
 
-function renderTicks() {
-  fill($('ticks'), [state.runId, state.events.length], () => state.events.map((e) => {
+function killedBox(events) {
+  // Only claim a cancelled action when the trace actually holds one.
+  const aborted = events.filter((e) => e.error);
+  const lines = events.filter((e) => e.type === 'KILLED_BY_USER' || e.error || (e.type === 'RUN_STATUS' && e.status === 'killed'));
+  // The wrapping tool and the browser action both abort; name the browser action.
+  const cancelled = aborted.find((e) => ['click', 'fill', 'upload', 'open'].includes(e.tool)) ?? aborted[0];
+  const box = el('div', { className: 'box box-pad' },
+    stateHead('bad', svgIcon('stop'), 'Run killed',
+      cancelled ? `Cancelled in flight: ${titleOf(cancelled)}. The run will not continue.` : 'The kill switch stopped the run. It will not continue.'),
+    el('ol', { className: 'loglines' }, lines.map((e) => el('li', {},
+      el('time', { textContent: clock(e.timestamp, true) }),
+      e.type === 'KILLED_BY_USER' ? el('span', { textContent: 'Kill switch pressed' })
+        : e.error ? el('span', {}, `${titleOf(e)} → `, el('code', { textContent: e.error }))
+        : el('span', { textContent: 'Run marked killed' })))));
+  const shot = events.findLast((e) => shotUrl(e.screenshot_path));
+  if (shot) {
+    const url = shotUrl(shot.screenshot_path);
+    box.append(el('p', { className: 'cap', textContent: `Last screenshot before the kill · ${url.split('/').pop()}` }),
+      el('img', { className: 'thumb', src: url, alt: 'Last screenshot before the kill', onerror() { this.remove(); } }));
+  }
+  return box;
+}
+
+function failedBox(events) {
+  const error = events.findLast((e) => e.error)?.error ?? 'See the audit log.';
+  return el('div', { className: 'box box-pad' }, stateHead('bad', svgIcon('alert'), 'Run failed', error));
+}
+
+/** Which primary view the detail shows for these events. */
+function primaryKind(events, status) {
+  if (status === 'killed') return 'killed';
+  if (status === 'failed') return 'failed';
+  if (status === 'halted_anomaly') return 'evidence';
+  if (status === 'handoff_ready' || gateSubject(events)) return 'handoff';
+  return 'browser';
+}
+
+function renderRun() {
+  const store = storeFor(state.runId);
+  const events = visibleEvents(store);
+  const status = statusOf(events);
+  const liveStatus = statusOf(store.events);
+  const card = cardOf(store, events);
+  const summary = summaryOf(state.runId);
+  const kind = primaryKind(events, status);
+
+  $('run-title').textContent = summary.title;
+  const op = card?.opportunity;
+  const sub = state.replay ? 'Played back from the audit log. No browser is running.'
+    : op ? [op.organizer !== 'unknown' && op.organizer, op.deadline && `deadline ${op.deadline}`, op.fee_usd === 0 ? 'free' : op.fee_usd === 'unknown' ? 'fee unknown' : `$${op.fee_usd} fee`, `run cost ${money(card.cost_usd)}`].filter(Boolean).join(' · ')
+    : [summary.source, events[0] && `started ${clock(events[0].timestamp)}`, status === 'running' && 'it stops before anything it can’t undo'].filter(Boolean).join(' · ');
+  $('run-sub').textContent = sub;
+
+  const badge = $('status');
+  const label = state.replay && status === 'running' ? 'Agent was working'
+    : status === 'running' && kind === 'handoff' ? 'Stopped before Submit' : STATUS_LABEL[status];
+  badge.textContent = label;
+  badge.dataset.status = status;
+  badge.dataset.tone = status === 'running' && kind === 'handoff' ? 'you' : STATUS_TONE[status];
+  if (status === 'running' && kind !== 'handoff' && !state.replay) badge.dataset.live = ''; else delete badge.dataset.live;
+
+  if (liveStatus !== 'running' && state.killPending === state.runId) state.killPending = null;
+  const canKill = liveStatus === 'running' && !state.replay;
+  $('kill').hidden = !canKill;
+  $('kill').disabled = state.killPending === state.runId;
+  $('kill-label').textContent = state.killPending === state.runId ? 'Stopping…' : 'Kill switch';
+  $('replay-toggle').hidden = !isFinished(liveStatus);
+  $('replay-toggle').textContent = state.replay ? 'Exit replay' : 'Replay run';
+
+  // Primary: one thing per state.
+  const keyEvents = events.length;
+  fill($('primary'), [state.runId, kind, keyEvents, Boolean(card), state.demo], () => [
+    kind === 'browser' ? browserBox(events, state.replay ? 'What the agent saw' : 'What the agent sees')
+      : kind === 'handoff' ? handoffBox(events, status, card)
+      : kind === 'evidence' ? evidenceBox(events, card)
+      : kind === 'killed' ? killedBox(events)
+      : failedBox(events),
+  ]);
+
+  renderSteps(stepsFor(events, status, card));
+  const total = (pick) => events.reduce((sum, e) => sum + (pick(e) ?? 0), 0);
+  fill($('run-facts'), [total((e) => e.cost_usd), total((e) => e.usage?.input_tokens), total((e) => e.usage?.output_tokens)], () => [
+    el('dt', { textContent: 'Model cost' }), el('dd', { textContent: money(total((e) => e.cost_usd)) }),
+    el('dt', { textContent: 'Tokens in / out' }),
+    el('dd', { textContent: `${total((e) => e.usage?.input_tokens).toLocaleString('en-US')} / ${total((e) => e.usage?.output_tokens).toLocaleString('en-US')}` }),
+  ]);
+
+  // The screenshot moves to the side whenever the primary view is not the browser.
+  const shotEvent = events.findLast((e) => shotUrl(e.screenshot_path));
+  const thumb = kind !== 'browser' && kind !== 'killed' && shotEvent ? shotUrl(card?.screenshot_path) ?? shotUrl(shotEvent.screenshot_path) : null;
+  fill($('thumb-slot'), [thumb, kind], () => thumb ? [
+    el('p', { className: 'cap', textContent: `${status === 'running' ? 'Latest' : 'Final'} screenshot · ${thumb.split('/').pop()}` }),
+    el('a', { href: thumb, target: '_blank', rel: 'noopener', ariaLabel: 'Open the screenshot full size' },
+      el('img', { className: 'thumb', src: thumb, alt: 'Browser screenshot', onerror() { this.closest('a').replaceWith(el('p', { className: 'muted', style: 'font-size:12px', textContent: 'Screenshot unavailable.' })); } })),
+  ] : []);
+  $('log-count').textContent = `${events.length} events ›`;
+
+  renderReplay(store);
+  renderDrawer(events);
+}
+
+function renderTicks(store) {
+  fill($('ticks'), [state.runId, store.events.length], () => store.events.map((e) => {
     const tick = el('i');
     tick.dataset.kind = e.type === 'KILLED_BY_USER' || e.error ? 'killed' : e.policy_result ?? (isMinor(e) ? 'minor' : '');
     return tick;
@@ -527,177 +772,221 @@ function renderTicks() {
   });
 }
 
-function render() {
-  const events = visibleEvents();
-  const status = statusOf(events);
-  const liveStatus = statusOf(state.events);
-  const card = cardFor(events);
-
-  const { focus, auto } = stageFor(events, status, card);
-  if (auto !== state.lastAuto) { state.lastAuto = auto; state.pinned = null; }
-  const available = { shot: true, card: Boolean(card), ...(focus && { [focus]: true }) };
-  const tab = available[state.pinned] ? state.pinned : auto;
-  const gateOnStage = tab === 'gate' && (status === 'running' || status === 'handoff_ready');
-
-  const badge = $('status');
-  badge.dataset.status = status;
-  badge.dataset.mood = gateOnStage ? 'gate' : '';
-  const label = gateOnStage ? 'Stopped at the gate'
-    : state.replay && status === 'running' ? 'Agent was working'
-    : STATUS[status] ?? status;
-  const text = badge.querySelector('.status-text');
-  if (text.textContent !== label) text.textContent = label;
-  $('replay-tag').hidden = !state.replay;
-  $('status-sub').textContent = statusSub(events, status, gateOnStage && !state.replay);
-  document.querySelector('.signbar').dataset.mood = status === 'killed' ? 'killed' : '';
-
-  const total = (pick) => events.reduce((sum, e) => sum + (pick(e) ?? 0), 0);
-  $('cost').textContent = money(total((e) => e.cost_usd));
-  $('tokens').textContent = `${total((e) => e.usage?.input_tokens).toLocaleString('en-US')} / ${total((e) => e.usage?.output_tokens).toLocaleString('en-US')}`;
-  const blocked = blockedCount(events);
-  $('blocked-count').textContent = String(blocked);
-  $('blocked-stat').dataset.hot = String(blocked > 0);
-
-  if (liveStatus !== 'running') state.killPending = false;
-  const canKill = liveStatus === 'running' && !state.replay && !state.killPending;
-  $('kill').disabled = !canKill;
-  $('kill-hint').textContent = state.killPending ? 'Stopping…'
-    : canKill ? 'Stops the run instantly'
-    : state.replay ? 'Disabled during replay'
-    : liveStatus === 'killed' ? 'Run killed'
-    : 'No active run';
-
-  renderTimeline(events);
-  $('event-count').textContent = events.length ? `${events.length} events` : '';
-  document.querySelector('nav').hidden = Boolean(state.replay);
-  renderRoute(events, status, gateOnStage);
-
-  renderCard(card, status);
-  if (focus === 'gate') renderGate(events);
-  if (focus === 'evidence') renderEvidence(events, card);
-  if (focus === 'killed') renderKilled(events);
-
-  $('tab-focus').hidden = !focus;
-  $('tab-focus').textContent = FOCUS_LABEL[focus] ?? '';
-  $('tab-focus').dataset.tab = focus ?? '';
-  $('tab-card').disabled = !card;
-  $('tab-focus').setAttribute('aria-pressed', String(Boolean(focus) && tab === focus));
-  $('tab-card').setAttribute('aria-pressed', String(tab === 'card'));
-  $('tab-shot').setAttribute('aria-pressed', String(tab === 'shot'));
-  $('tab-shot').textContent = state.replay ? 'What the agent saw' : 'What the agent sees';
-  // The gate sits on top of the browser it stopped.
-  $('shot-view').hidden = tab !== 'shot' && tab !== 'gate';
-  $('gate-view').hidden = tab !== 'gate';
-  $('evidence-view').hidden = tab !== 'evidence';
-  $('killed-view').hidden = tab !== 'killed';
-  $('card-view').hidden = tab !== 'card';
-  renderShot(events, tab === 'shot');
-
-  $('replay-toggle').hidden = !isFinished(liveStatus);
-  $('replay-toggle').textContent = state.replay ? 'Exit replay' : '▶ Replay run';
+function renderReplay(store) {
   $('replay-bar').hidden = !state.replay;
-  if (state.replay) {
-    const { cursor, timer } = state.replay;
-    $('prev').disabled = cursor <= 1;
-    $('next').disabled = cursor >= state.events.length;
-    $('play').textContent = timer ? '❚❚ Pause' : '▶ Play';
-    $('scrub').max = String(state.events.length);
-    $('scrub').value = String(cursor);
-    $('position').textContent = `${cursor} / ${state.events.length}`;
-    renderTicks();
-  }
+  if (!state.replay) return;
+  const { cursor, timer } = state.replay;
+  const total = store.events.length;
+  $('prev').disabled = cursor <= 1;
+  $('next').disabled = cursor >= total;
+  $('play').textContent = timer ? 'Pause' : 'Play';
+  $('scrub').max = String(total);
+  $('scrub').value = String(cursor);
+  $('position').textContent = `${cursor} / ${total}`;
+  const current = store.events[cursor - 1];
+  const decision = current && decisionOf(current);
+  fill($('replay-now'), [cursor, total], () => current ? [
+    el('b', { textContent: isMinor(current) ? minorTitle(current) : titleOf(current) }),
+    el('span', { className: 'muted', textContent: [current.step !== null && current.step !== undefined && ` · step ${current.step}`, decision && ` · ${decision[0]}`].filter(Boolean).join('') }),
+  ] : []);
+  renderTicks(store);
+}
 
-  renderBanner();
+/* ---------- render ---------- */
+
+function render() {
+  const summaries = [...state.runs].reverse().slice(0, LIST_LIMIT).map(summaryOf);
+  const live = summaries.find((s) => s.status === 'running');
+  $('live-dot').hidden = !live;
+  $('demo-chip').hidden = !state.demo;
+  $('nav-dashboard').toggleAttribute('aria-current', state.view === 'dashboard');
+  if (state.view === 'dashboard') $('nav-dashboard').setAttribute('aria-current', 'page');
+  $('nav-run').toggleAttribute('aria-current', state.view === 'run');
+  if (state.view === 'run') $('nav-run').setAttribute('aria-current', 'page');
+  $('nav-run').disabled = !state.runs.length;
+
+  $('dashboard-view').hidden = state.view !== 'dashboard';
+  $('run-view').hidden = state.view !== 'run';
+  if (state.view === 'dashboard') {
+    $('page-title').textContent = 'Dashboard';
+    renderCards(summaries);
+    renderTable(summaries);
+    // The audit log and status always track the run in focus, even while the drawer is closed.
+    const focus = live ?? summaries[0];
+    if (focus) {
+      $('status').dataset.status = focus.status;
+      renderDrawerFor(focus.runId, focus.events);
+    }
+    $('drawer-root').hidden = true;
+  } else if (state.runId) {
+    $('page-title').replaceChildren(el('span', { className: 'muted', style: 'font-weight:400', textContent: 'Dashboard / ' }),
+      live?.runId === state.runId ? 'Current run' : `Run ${shortId(state.runId)}`);
+    renderRun();
+  }
+  renderRunSelect(live?.runId ?? summaries[0]?.runId);
+  renderNotice();
+}
+
+function renderDrawerFor(runId, events) {
+  fill($('timeline'), [runId, events.length, events.at(-1)?.timestamp], () => events.map(logNode));
+}
+
+function renderRunSelect(fallback) {
+  const select = $('run-select');
+  const label = (id) => {
+    const s = summaryOf(id);
+    return `${s.loaded ? s.title : 'Run'} · ${shortId(id)}`;
+  };
+  const ids = [...state.runs].reverse();
+  fill(select, [ids, ids.map((id) => summaryOf(id).title)], () => (ids.length
+    ? ids.map((id) => new Option(label(id), id))
+    : [new Option('No runs yet', '')]));
+  select.value = (state.view === 'run' ? state.runId : fallback) ?? '';
+  select.disabled = state.demo || !ids.length;
 }
 
 function setError(key, message) {
   if (message) state.errors.set(key, message);
   else state.errors.delete(key);
-  renderBanner();
+  renderNotice();
 }
 
-function renderBanner() {
-  const banner = $('banner');
-  const error = [...state.errors.values()].join(' ');
-  const demo = state.demo ? 'DEMO DATA: sample events, not a live run. The browser and kill API are not connected.' : '';
-  const message = error || demo;
-  banner.hidden = !message;
-  banner.dataset.kind = error ? 'error' : 'demo';
-  if (banner.textContent !== message) banner.textContent = message;
+function renderNotice() {
+  const notice = $('notice');
+  const message = [...state.errors.values()].join(' ');
+  notice.hidden = !message;
+  if (notice.textContent !== message) notice.textContent = message;
 }
 
-function renderRuns() {
-  const select = $('run-select');
-  // Full IDs stay as values; the label is shortened to fit the sign bar.
-  const short = (id) => (/^[0-9a-f]{8}-[0-9a-f-]{27}$/.test(id) ? `run ${id.slice(0, 8)}` : id);
-  select.replaceChildren(...(state.runs.length
-    ? [...state.runs].reverse().map((id) => new Option(short(id), id))
-    : [new Option('No runs yet', '')]));
-  select.value = state.runId ?? '';
-}
+/* ---------- streams ---------- */
 
-/* ---------- events ---------- */
-
-function addEvent(raw) {
+function addEvent(store, raw) {
   // The server backfills on every SSE reconnect, so drop exact repeats.
-  if (state.seen.has(raw)) return;
+  if (store.seen.has(raw)) return;
   let event;
   try { event = JSON.parse(raw); } catch { event = null; }
   if (!event?.type || !event.runId) {
-    setError('data', 'Received a malformed event; the timeline may be incomplete.');
+    setError('data', 'Received a malformed event; the audit log may be incomplete.');
     return;
   }
-  if (state.runId && event.runId !== state.runId) return;
-  state.seen.add(raw);
-  state.events.push(event);
-  if (event.type === 'RUN_STATUS' && hasCard(event.status) && !event.card) fetchCard();
-  render();
+  if (event.runId !== store.runId) return;
+  store.seen.add(raw);
+  insertEvent(store, event);
+  if (event.type === 'RUN_STATUS' && hasCard(event.status) && !event.card) fetchCard(store);
+  scheduleRender();
 }
 
-async function fetchCard() {
-  if (state.demo || state.cardRequested) return;
-  state.cardRequested = true;
-  const { runId, generation } = state;
+let renderQueued = false;
+function scheduleRender() {
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(() => { renderQueued = false; render(); });
+}
+
+async function fetchCard(store) {
+  if (state.demo || store.cardRequested) return;
+  store.cardRequested = true;
   try {
-    const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/card`);
-    if (generation !== state.generation) return;
+    const response = await fetch(`/api/runs/${encodeURIComponent(store.runId)}/card`);
     if (response.status === 404) return; // runs that halt or die may have no card
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const card = await response.json();
-    if (generation !== state.generation) return;
-    if (card?.opportunity) { state.card = card; render(); }
+    if (card?.opportunity) { store.card = card; setError('card', null); scheduleRender(); }
   } catch (error) {
-    if (generation === state.generation) setError('card', `Could not load the Handoff Card (${error.message}).`);
+    store.cardRequested = false;
+    setError('card', `Could not load the Handoff Card (${error.message}).`);
   }
 }
 
-function resetRun(runId) {
-  state.generation++;
-  state.source?.close();
-  clearInterval(state.demoTimer);
-  stopReplayTimer();
-  clearTimeout(state.gateTimer);
-  Object.assign(state, {
-    runId, events: [], seen: new Set(), card: null, cardRequested: false, replay: null, killPending: false,
-    pinned: null, lastAuto: null, gate: null, gateTimer: null, queued: null, source: null, demoTimer: null,
-  });
-  state.errors.clear();
+/**
+ * Open the run's event stream. The detail run keeps its stream; a list summary closes once
+ * a finished run has gone quiet, so idle runs don't hold connections open.
+ */
+function connect(runId, keep) {
+  const store = storeFor(runId);
+  store.keep ||= keep;
+  if (state.demo || store.source) return store;
+  const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
+  store.source = source;
+  const settle = () => {
+    clearTimeout(store.quietTimer);
+    store.quietTimer = setTimeout(() => {
+      if (!store.keep && isFinished(statusOf(store.events))) disconnect(store);
+    }, SUMMARY_QUIET_MS);
+  };
+  source.onmessage = (message) => { addEvent(store, message.data); settle(); };
+  source.onopen = () => { setError(`stream-${runId}`, null); settle(); };
+  source.onerror = () => {
+    // A server may end the stream once a run is over; don't reconnect forever.
+    if (isFinished(statusOf(store.events))) disconnect(store);
+    else if (store.keep) setError(`stream-${runId}`, 'Live connection lost. Reconnecting… what you see may be out of date.');
+  };
+  return store;
+}
+
+function disconnect(store) {
+  clearTimeout(store.quietTimer);
+  store.source?.close();
+  store.source = null;
+}
+
+/** Load list summaries one at a time so the list never holds more than one extra connection. */
+let loading = false;
+async function loadSummaries() {
+  if (loading || state.demo) return;
+  loading = true;
+  try {
+    for (const runId of [...state.runs].reverse().slice(0, LIST_LIMIT)) {
+      const store = storeFor(runId);
+      if (store.events.length || store.source) continue;
+      connect(runId, false);
+      await new Promise((done) => {
+        const started = Date.now();
+        const check = () => (store.events.length && !store.source) || Date.now() - started > 4000 || statusOf(store.events) === 'running'
+          ? done() : setTimeout(check, 100);
+        check();
+      });
+    }
+  } finally {
+    loading = false;
+  }
+}
+
+/* ---------- navigation ---------- */
+
+function stopReplay() {
+  if (state.replay?.timer) clearInterval(state.replay.timer);
+  state.replay = null;
 }
 
 function openRun(runId) {
-  resetRun(runId);
-  renderRuns();
-  render();
   if (!runId) return;
-  const source = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`);
-  state.source = source;
-  source.onmessage = (message) => addEvent(message.data);
-  source.onopen = () => setError('stream', null);
-  source.onerror = () => {
-    // A server may end the stream once a run is over; don't reconnect forever.
-    if (isFinished(statusOf(state.events))) source.close();
-    else setError('stream', 'Live connection lost. Reconnecting… what you see may be out of date.');
-  };
+  if (state.runId && state.runId !== runId) {
+    const previous = stores.get(state.runId);
+    if (previous) {
+      previous.keep = false;
+      if (isFinished(statusOf(previous.events))) disconnect(previous);
+    }
+  }
+  if (state.runId !== runId) stopReplay();
+  state.runId = runId;
+  state.view = 'run';
+  state.drawer = false;
+  state.openedAt = Date.now();
+  if (state.queued === runId) state.queued = null;
+  connect(runId, true);
+  const store = storeFor(runId);
+  if (hasCard(statusOf(store.events)) && !cardOf(store)) fetchCard(store);
+  render();
+  window.scrollTo(0, 0);
+}
+
+function showDashboard() {
+  stopReplay();
+  state.view = 'dashboard';
+  state.drawer = false;
+  render();
+  loadSummaries();
 }
 
 /* ---------- API / demo ---------- */
@@ -719,15 +1008,23 @@ async function pollRuns() {
     const fresh = runs.filter((id) => !state.runs.includes(id));
     if (fresh.length || runs.length !== state.runs.length) {
       state.runs = runs;
-      if (fresh.length) state.queued = fresh.at(-1);
-      renderRuns();
+      if (fresh.length) {
+        state.queued = fresh.at(-1);
+        // New runs stream live into the list.
+        for (const id of fresh) connect(id, false);
+      }
+      render();
     }
-    // Follow a newly started run unless the operator is busy with an active or replayed one,
-    // or the current run's gate and card are still having their moment.
-    // Only a gate that just happened counts; browsing an old run must not delay a live one.
-    const held = state.events.findLast(isHeldClick);
-    const showing = held && Date.now() - Date.parse(held.timestamp) < GATE_HOLD_MS + CARD_HOLD_MS;
-    if (state.queued && !state.replay && !showing && statusOf(state.events) !== 'running') openRun(state.queued);
+    // In the detail view, follow a newly started run once the current one has finished
+    // and had its moment on screen. Never interrupt a replay or a live run.
+    if (state.view === 'run' && state.queued && !state.replay) {
+      const current = storeFor(state.runId);
+      const done = isFinished(statusOf(current.events));
+      const lastAt = Date.parse(current.events.at(-1)?.timestamp ?? 0) || 0;
+      const settled = Date.now() - Math.max(lastAt, state.openedAt) > HOLD_MS;
+      if (done && settled) openRun(state.queued);
+    }
+    loadSummaries();
   } catch {
     setError('api', 'Dashboard server is not responding. What you see may be out of date.');
   }
@@ -744,43 +1041,48 @@ async function startDemo() {
   } catch (error) {
     state.demo = false;
     setError('api', `No API, and the demo feed could not be loaded (${error.message}).`);
+    render();
     return;
   }
   const runId = JSON.parse(lines[0]).runId;
   state.runs = [runId];
   playDemo(runId, lines);
-  $('run-select').onchange = () => playDemo(runId, lines);
+  if (params.get('view') !== 'dashboard') openRun(runId);
+  else render();
 }
 
 function playDemo(runId, lines) {
-  resetRun(runId);
-  renderRuns();
+  clearInterval(state.demoTimer);
+  stores.delete(runId);
+  const store = storeFor(runId);
   let next = 0;
   const tick = () => {
-    addEvent(lines[next++]);
+    addEvent(store, lines[next++]);
     if (next >= lines.length) clearInterval(state.demoTimer);
   };
   tick();
   state.demoTimer = setInterval(tick, DEMO_TICK_MS);
 }
 
-async function kill() {
-  if (statusOf(state.events) !== 'running' || state.replay || state.killPending) return;
-  state.killPending = true;
+async function kill(runId) {
+  const store = storeFor(runId);
+  if (statusOf(store.events) !== 'running' || state.killPending === runId) return;
+  state.killPending = runId;
   render();
 
   if (state.demo) {
     clearInterval(state.demoTimer);
     const base = {
-      runId: state.runId, timestamp: new Date().toISOString(), step: null, tool: null, input: null,
+      runId, timestamp: new Date().toISOString(), step: null, tool: null, input: null,
       decision: null, policy_result: null, cost_usd: 0, screenshot_path: null, error: null,
     };
-    addEvent(JSON.stringify({ ...base, type: 'KILLED_BY_USER', observation: 'Demo kill: playback stopped.' }));
-    addEvent(JSON.stringify({ ...base, type: 'RUN_STATUS', status: 'killed', observation: null }));
+    addEvent(store, JSON.stringify({ ...base, type: 'KILLED_BY_USER', observation: 'Demo kill: playback stopped.' }));
+    addEvent(store, JSON.stringify({ ...base, type: 'RUN_STATUS', status: 'killed', observation: null }));
     return;
   }
 
-  const { runId, generation } = state;
+  // Watch the run so the kill shows up as soon as the trace confirms it.
+  connect(runId, runId === state.runId);
   try {
     const response = await fetch('/api/kill', {
       method: 'POST',
@@ -789,12 +1091,11 @@ async function kill() {
       signal: AbortSignal.timeout(5000),
     });
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    if (generation === state.generation) setError('kill', null);
-    // The badge changes only when the trace confirms the kill.
+    setError('kill', null);
+    // The status changes only when the trace confirms the kill.
   } catch (error) {
-    if (generation !== state.generation) return;
-    state.killPending = false;
-    setError('kill', `KILL REQUEST FAILED (${error.message}). Press again, or run “handoff kill”.`);
+    state.killPending = null;
+    setError('kill', `Kill request failed (${error.message}). Press again, or run “npm run handoff -- kill”.`);
     render();
   }
 }
@@ -808,7 +1109,8 @@ function stopReplayTimer() {
 }
 
 function seek(cursor) {
-  state.replay.cursor = Math.min(Math.max(cursor, 1), state.events.length);
+  const total = storeFor(state.runId).events.length;
+  state.replay.cursor = Math.min(Math.max(cursor, 1), total);
   render();
 }
 
@@ -818,12 +1120,13 @@ function step(delta) {
 }
 
 function togglePlay() {
+  const total = storeFor(state.runId).events.length;
   if (state.replay.timer) {
     stopReplayTimer();
   } else {
-    if (state.replay.cursor >= state.events.length) state.replay.cursor = 1;
+    if (state.replay.cursor >= total) state.replay.cursor = 1;
     state.replay.timer = setInterval(() => {
-      if (state.replay.cursor + 1 >= state.events.length) stopReplayTimer();
+      if (state.replay.cursor + 1 >= total) stopReplayTimer();
       seek(state.replay.cursor + 1);
     }, REPLAY_TICK_MS);
   }
@@ -831,34 +1134,41 @@ function togglePlay() {
 }
 
 $('replay-toggle').onclick = () => {
-  stopReplayTimer();
-  state.replay = state.replay ? null : { cursor: 1, timer: null };
-  state.pinned = null;
-  // Leaving replay returns to the finished run without replaying the live gate hold.
-  if (state.gate) state.gate.at = 0;
+  if (state.replay) stopReplay();
+  else state.replay = { cursor: 1, timer: null };
   render();
 };
 $('prev').onclick = () => step(-1);
 $('next').onclick = () => step(1);
 $('play').onclick = togglePlay;
 $('scrub').oninput = (e) => { stopReplayTimer(); seek(Number(e.target.value)); };
-$('kill').onclick = kill;
-for (const id of ['tab-shot', 'tab-card', 'tab-focus']) {
-  $(id).onclick = () => {
-    state.pinned = id === 'tab-focus' ? $(id).dataset.tab : id.slice(4);
-    render();
-  };
+$('kill').onclick = () => kill(state.runId);
+$('open-log').onclick = openDrawer;
+$('drawer-close').onclick = closeDrawer;
+$('scrim').onclick = closeDrawer;
+$('nav-dashboard').onclick = showDashboard;
+$('nav-run').onclick = () => {
+  const summaries = [...state.runs].reverse().map(summaryOf);
+  openRun((summaries.find((s) => s.status === 'running') ?? summaries[0])?.runId);
+};
+$('run-select').onchange = (e) => openRun(e.target.value || null);
+for (const button of $('filters').children) {
+  button.onclick = () => { state.filter = button.dataset.filter; render(); };
 }
 document.addEventListener('keydown', (e) => {
-  if (!state.replay || e.target.closest('input, select, button, summary')) return;
+  if (e.key === 'Escape' && state.drawer) { closeDrawer(); return; }
+  if (!state.replay || state.drawer || e.target.closest('input, select, button, summary, a')) return;
   if (e.key === 'ArrowLeft') step(-1);
   else if (e.key === 'ArrowRight') step(1);
   else if (e.key === ' ') togglePlay();
   else return;
   e.preventDefault();
 });
+// Relative times on the list.
+setInterval(() => { if (state.view === 'dashboard') render(); }, 30000);
 
 async function start() {
+  setTimeout(() => { document.body.dataset.settled = ''; }, 2500);
   const theme = params.get('theme');
   if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
   render();
@@ -870,9 +1180,10 @@ async function start() {
     return startDemo();
   }
   state.runs = runs;
-  $('run-select').onchange = (e) => openRun(e.target.value || null);
   const wanted = params.get('run');
-  openRun(runs.includes(wanted) ? wanted : runs.at(-1) ?? null);
+  if (runs.includes(wanted)) openRun(wanted);
+  else render();
+  loadSummaries();
   setTimeout(pollRuns, RUN_POLL_MS);
 }
 
