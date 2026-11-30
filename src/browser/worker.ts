@@ -39,7 +39,7 @@ export class UntrustedNavigationError extends Error {
   }
 }
 
-class PortalResponseError extends Error {
+export class PortalResponseError extends Error {
   constructor(readonly status: number, url: string) {
     super(`Portal returned HTTP ${status}: ${url}`);
   }
