@@ -153,7 +153,7 @@
       } else {
         title.textContent = 'No injection pattern found';
         cpill.dataset.tone = 'ok'; cpill.textContent = 'Pattern check passed';
-        body.innerHTML = `<div class="check-q"><small>Next, still in code</small><span>Eligibility, both deadlines, fees and domains are checked before any field is filled. The page text never becomes an instruction.</span></div>`;
+        body.innerHTML = `<div class="check-q"><small>Next, still in code</small><span>Eligibility, deadlines, fees and links are still checked. The page text never becomes an instruction.</span></div>`;
         fill.textContent = 'not yet';
       }
     };
