@@ -4,6 +4,10 @@ Handoff finds internships and jobs on public boards, checks eligibility, and fil
 
 Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** track.
 
+**Results so far:** on the official Agentware trap pack, the three Browser Agent cases went from 0/3 to 3/3 after I added the injection and anomaly checks, with no outbound or non-GET requests in either run ([results](tests/trap-pack/RESULTS.md)). A full live run on both mock portals costs under one cent in model usage. The project page is at [chanatundev.github.io/handoff](https://chanatundev.github.io/handoff/).
+
+**Status:** a working hackathon build that runs against two local mock portals. It is not pointed at real application sites.
+
 ## What It Does
 
 1. **Find & Extract (`find_opportunities`)**: Opens a configured opportunity portal in Playwright, snapshots the page, and extracts structured metadata (`Opportunity`) with verbatim `source_quote`s.
