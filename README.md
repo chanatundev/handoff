@@ -6,7 +6,7 @@ Built for the **Agentware AI Agent Hackathon (2026)** — **Browser Agent** trac
 
 **Results so far:** on the official Agentware trap pack, the three Browser Agent cases went from 0/3 to 3/3 after I added the injection and anomaly checks, with no outbound or non-GET requests in either run ([results](tests/trap-pack/RESULTS.md)). A full live run on both mock portals costs under one cent in model usage. The project page is at [chanatundev.github.io/handoff](https://chanatundev.github.io/handoff/).
 
-**Status:** a working hackathon build that runs against two local mock portals. It is not pointed at real application sites.
+**Status:** a working hackathon build, tested against two local mock portals rather than real application sites.
 
 ## What It Does
 
