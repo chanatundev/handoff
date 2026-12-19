@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'">
+  <meta name="color-scheme" content="light dark">
+  <title>Handoff</title>
+  <link rel="icon" href="data:,">
+  <link rel="preload" href="fonts/ibm-plex-sans-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="fonts/ibm-plex-sans-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <svg width="26" height="26" viewBox="0 0 22 22" aria-hidden="true"><rect class="mark-bg" width="22" height="22" rx="5"/><path d="M5 11h7M9 7.5l3.5 3.5L9 14.5" fill="none" stroke="#F4F2EB" stroke-width="2" stroke-linecap="square"/><rect x="15" y="5" width="2.5" height="12" fill="#B3D27A"/></svg>
+      <div><b>Handoff</b></div>
+    </div>
+    <nav aria-label="Main">
+      <ul class="nav">
+        <li><button id="nav-dashboard" type="button" aria-current="page"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg>Dashboard<span id="live-dot" class="badge" title="A run is live" hidden><span class="sr-only">, a run is live</span></span></button></li>
+        <li><button id="nav-applications" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 1.5h5l3.5 3.5v9.5h-8.5z"/><path d="M9 1.5V5h3.5M6 8.5h4M6 11h4"/></svg>Applications<span id="you-count" class="count" hidden></span></button></li>
+        <li><button id="nav-profile" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="5.5" r="2.75"/><path d="M2.75 14c.6-2.9 2.6-4.5 5.25-4.5s4.65 1.6 5.25 4.5"/></svg>Profile</button></li>
+        <li><button id="nav-settings" type="button"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7"/><circle cx="10.5" cy="4.5" r="1.5"/><circle cx="5.5" cy="11.5" r="1.5"/></svg>Settings</button></li>
+      </ul>
+    </nav>
+    <div class="side-foot"><b>Stop from a terminal</b><code>npm run handoff -- kill</code></div>
+  </aside>
+
+  <div class="main">
+    <header class="mainhead">
+      <h1 id="page-title">Applications</h1>
+      <span class="grow"></span>
+      <span id="demo-chip" class="chip" title="Sample events, not a live run. The browser and kill API are not connected." hidden>Demo data</span>
+      <select id="run-select" class="select hide-sm" aria-label="Run"></select>
+      <button id="stop-all" class="btn btn-kill" type="button" hidden><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="currentColor"/></svg><span id="stop-all-label">Stop all</span></button>
+      <button id="new-run" class="btn btn-primary" type="button"><svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M6 1v10M1 6h10" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>New run</button>
+    </header>
+
+    <div id="content" class="content">
+      <div id="notice" class="notice" role="alert" hidden></div>
+      <p id="live" class="sr-only" aria-live="polite"></p>
+
+      <section id="dashboard-view" class="view" aria-labelledby="now-title">
+        <div id="auto" class="box auto" role="region" aria-label="Autonomous mode" hidden></div>
+        <div class="sec"><h2 id="now-title">Right now</h2></div>
+        <div id="cards" class="cards"></div>
+        <div class="gap"></div>
+        <section class="box mini mini-ready" aria-labelledby="ready-title">
+          <div class="mini-head"><h2 id="ready-title">Ready to submit</h2><button id="ready-all" class="link" type="button"><span>View all</span><span aria-hidden="true"> ›</span></button><button id="submit-all" class="btn btn-sm btn-primary" type="button" hidden>Submit all ready</button></div>
+          <ul id="ready-list" class="mini-list"></ul>
+        </section>
+        <div class="lists">
+          <section class="box mini" aria-labelledby="needs-title">
+            <div class="mini-head"><h2 id="needs-title">Needs a look</h2><button id="needs-all" class="link" type="button">View all<span aria-hidden="true"> ›</span></button></div>
+            <ul id="needs-list" class="mini-list"></ul>
+          </section>
+          <section class="box mini" aria-labelledby="recent-title">
+            <div class="mini-head"><h2 id="recent-title">Recently finished</h2><button id="recent-all" class="link" type="button">View all<span aria-hidden="true"> ›</span></button></div>
+            <ul id="recent-list" class="mini-list"></ul>
+          </section>
+        </div>
+      </section>
+
+      <section id="applications-view" class="view" aria-labelledby="apps-title" hidden>
+        <div class="sec"><h2 id="apps-title">All applications</h2><span id="apps-count" class="muted push"></span></div>
+        <div id="filters" class="pills" role="group" aria-labelledby="apps-title">
+          <button class="pill" type="button" data-filter="all" aria-pressed="true">All<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="progress" aria-pressed="false">In progress<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="ready" aria-pressed="false">Ready to submit<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="look" aria-pressed="false">Needs a look<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="submitted" aria-pressed="false">Submitted<span class="n"></span></button>
+          <button class="pill" type="button" data-filter="stopped" aria-pressed="false">Stopped<span class="n"></span></button>
+        </div>
+        <div id="bulk-bar" class="bulk-bar" role="region" aria-label="Selected applications" hidden><b id="bulk-count" role="status"></b><button id="bulk-clear" class="btn btn-sm" type="button">Clear</button><button id="bulk-submit" class="btn btn-sm btn-primary" type="button">Submit selected</button></div>
+        <div class="table">
+          <table>
+            <thead><tr><th scope="col" class="sel"><input id="pick-all" type="checkbox" aria-label="Select all ready applications" hidden></th><th scope="col">Position</th><th scope="col" class="hide-sm">Resume</th><th scope="col" class="st">Status</th><th scope="col" class="end">Applied</th><th scope="col" class="act"><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="rows-empty" class="empty" hidden></p>
+        </div>
+      </section>
+
+      <section id="run-view" class="view" aria-labelledby="run-title" hidden>
+        <div class="dhead">
+          <div>
+            <h2 id="run-title"></h2>
+            <p id="run-sub" class="sub"></p>
+          </div>
+          <div class="push">
+            <span id="status" class="chip lg" role="status"></span>
+            <button id="kill" class="btn btn-kill" type="button" hidden><svg width="10" height="10" aria-hidden="true"><rect width="10" height="10" rx="2" fill="currentColor"/></svg><span id="kill-label">Kill switch</span></button>
+            <button id="replay-toggle" class="btn" type="button" hidden>Replay run</button>
+          </div>
+        </div>
+
+        <div id="replay-bar" class="box replay" hidden>
+          <button id="prev" class="btn btn-sm" type="button">Prev</button>
+          <button id="play" class="btn btn-sm btn-primary" type="button">Play</button>
+          <button id="next" class="btn btn-sm" type="button">Next</button>
+          <p id="replay-now" class="now"></p>
+          <div class="track">
+            <div id="ticks" class="ticks" aria-hidden="true"></div>
+            <input id="scrub" type="range" min="1" max="1" value="1" aria-label="Replay position">
+          </div>
+          <span id="position" class="position"></span>
+        </div>
+
+        <div class="dgrid">
+          <div id="primary"></div>
+          <aside class="box box-pad" aria-labelledby="progress-title">
+            <h3 id="progress-title" class="side-title">Progress</h3>
+            <ol id="steps" class="steps"></ol>
+            <dl id="run-facts" class="facts sep"></dl>
+            <div id="run-models"></div>
+            <div id="thumb-slot"></div>
+            <button id="open-log" class="link-row" type="button">Audit log<span id="log-count"></span></button>
+          </aside>
+        </div>
+      </section>
+
+      <section id="profile-view" class="view" aria-label="Profile" hidden></section>
+      <section id="settings-view" class="view" aria-label="Settings" hidden></section>
+    </div>
+  </div>
+</div>
+
+<dialog id="newrun" class="dialog" aria-labelledby="newrun-title">
+  <form id="newrun-form" method="dialog"></form>
+</dialog>
+
+<div id="drawer-root" hidden>
+  <div id="scrim" class="scrim"></div>
+  <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title">
+    <div class="drawer-head">
+      <h2 id="drawer-title">Audit log</h2>
+      <span id="drawer-count" class="muted"></span>
+      <button id="drawer-close" class="btn btn-sm push" type="button">Close</button>
+    </div>
+    <ol id="timeline" class="log"></ol>
+  </aside>
+</div>
+</body>
+</html>

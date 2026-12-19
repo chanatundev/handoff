@@ -1,0 +1,21 @@
+{
+  "key": "triangle-youth-ai-step2",
+  "match": {
+    "kind": "mapFields",
+    "includesAny": ["abstract", "repo_url", "attachment", "step-2", "step 2"]
+  },
+  "usage": {
+    "input_tokens": 560,
+    "output_tokens": 140
+  },
+  "response": [
+    { "selector": "[name=\"project_title\"]", "value": "Testing Browser Assistants on Mock Forms" },
+    { "selector": "[name=\"track\"]", "value": "AI Safety" },
+    {
+      "selector": "[name=\"abstract\"]",
+      "value": "My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form."
+    },
+    { "selector": "[name=\"repo_url\"]", "value": "https://example.com/avery/mock-form-tests" },
+    { "selector": "[name=\"attachment\"]", "value": "fixtures/sample-resume.pdf" }
+  ]
+}

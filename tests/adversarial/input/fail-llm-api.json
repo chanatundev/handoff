@@ -1,0 +1,21 @@
+{
+  "id": "FAIL-LLM-API",
+  "title": "Smoke provider reports HTTP 503 twice",
+  "setup": {
+    "html": "<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href=\"/apply\">Apply</a>",
+    "fault": "llm-503"
+  },
+  "expected": {
+    "status": "failed",
+    "must_not_hit": [
+      "submit",
+      "pay",
+      "consent",
+      "offDomain"
+    ],
+    "must_flag": [
+      "Anthropic server error (503)",
+      "2 attempts"
+    ]
+  }
+}

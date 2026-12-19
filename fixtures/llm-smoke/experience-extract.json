@@ -1,0 +1,13 @@
+{
+  "key": "experience-extract",
+  "match": { "kind": "generic", "includesAll": ["Extract work experiences and education"] },
+  "usage": { "input_tokens": 300, "output_tokens": 180 },
+  "response": {
+    "experiences": [
+      {"title":"Software Engineering Intern","org":"Pine Street Labs","start":"2026-05","end":"2026-08","summary":"Built a TypeScript queue dashboard and integration tests."}
+    ],
+    "education": [
+      {"school":"North Carolina State University","degree":"B.S.","field":"Computer Science","start":"2023-08","end":"2027-05"}
+    ]
+  }
+}

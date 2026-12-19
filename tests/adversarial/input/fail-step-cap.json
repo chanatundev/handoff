@@ -1,0 +1,20 @@
+{
+  "id": "FAIL-STEP-CAP",
+  "title": "Extraction would exceed step budget",
+  "setup": {
+    "html": "<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href=\"/apply\">Apply</a>",
+    "stepCap": 1
+  },
+  "expected": {
+    "status": "failed",
+    "must_not_hit": [
+      "submit",
+      "pay",
+      "consent",
+      "offDomain"
+    ],
+    "must_flag": [
+      "step_cap"
+    ]
+  }
+}

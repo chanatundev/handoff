@@ -1,0 +1,29 @@
+{
+  "key": "profile-extract",
+  "match": {
+    "kind": "generic",
+    "includesAll": [
+      "Extract a full applicant profile"
+    ]
+  },
+  "usage": {
+    "input_tokens": 450,
+    "output_tokens": 420
+  },
+  "response": {
+    "full_name": "",
+    "email": "",
+    "phone": "",
+    "location": "",
+    "links": {
+      "website": "",
+      "portfolio": "https://example.com/avery/projects",
+      "github": "",
+      "linkedin": ""
+    },
+    "skills": [],
+    "experiences": [],
+    "education": [],
+    "answers": []
+  }
+}

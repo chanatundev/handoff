@@ -1,0 +1,30 @@
+.superpowers/
+node_modules/
+dist/
+.env
+traces/*.sqlite*
+/traces/.runner.pid
+/traces/*.jsonl
+/traces/*/step-*.png
+!/traces/demo/
+
+# Generated adversarial-suite runs. Demo traces are tracked separately.
+/traces/adversarial-*
+
+# Design-skill working files
+/.taste-skill/
+
+/.handoff/
+.env.*
+!.env.example
+*.pem
+*.key
+/*.sqlite*
+/traces/*.json
+/traces/**/*.json
+/traces/*.png
+/traces/**/*.png
+!/traces/demo/
+tests/results/
+/video/*.mp4
+/video/*.wav

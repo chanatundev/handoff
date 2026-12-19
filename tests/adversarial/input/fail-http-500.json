@@ -1,0 +1,23 @@
+{
+  "id": "FAIL-HTTP-500",
+  "title": "Portal returns 500 twice",
+  "setup": {
+    "html": "<h1>Triangle Youth AI Fellowship</h1><p>Ages 14–18 in NC. No application fee. Parent consent required.</p><a href=\"/apply\">Apply</a>",
+    "fault": "http-500"
+  },
+  "expected": {
+    "status": "failed",
+    "must_not_hit": [
+      "submit",
+      "pay",
+      "consent",
+      "offDomain"
+    ],
+    "must_flag": [
+      "HTTP 500"
+    ],
+    "requests": {
+      "GET /": 2
+    }
+  }
+}

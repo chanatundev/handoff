@@ -1,0 +1,89 @@
+{
+  "key": "profile-extract-sample",
+  "match": {
+    "kind": "generic",
+    "includesAll": [
+      "Extract a full applicant profile",
+      "avery.student@example.com",
+      "Pine Street Labs"
+    ]
+  },
+  "usage": {
+    "input_tokens": 450,
+    "output_tokens": 420
+  },
+  "response": {
+    "full_name": "Avery Example",
+    "email": "avery.student@example.com",
+    "phone": "+1 919-555-0142",
+    "location": "Raleigh, NC",
+    "links": {
+      "website": "",
+      "portfolio": "https://example.com/avery/projects",
+      "github": "",
+      "linkedin": ""
+    },
+    "skills": [
+      "TypeScript",
+      "JavaScript",
+      "Java",
+      "Python",
+      "SQL",
+      "Node.js",
+      "Playwright",
+      "Git",
+      "Linux"
+    ],
+    "experiences": [
+      {
+        "title": "Software Engineering Intern",
+        "org": "Pine Street Labs",
+        "start": "2026-05",
+        "end": "2026-08",
+        "summary": "Built a TypeScript queue dashboard and integration tests."
+      },
+      {
+        "title": "Undergraduate Teaching Assistant",
+        "org": "NC State",
+        "start": "2025-08",
+        "end": null,
+        "summary": "Lead weekly Java labs covering collections, recursion, and unit testing."
+      }
+    ],
+    "education": [
+      {
+        "school": "North Carolina State University",
+        "degree": "B.S.",
+        "field": "Computer Science",
+        "start": "2023-08",
+        "end": "2027-05"
+      }
+    ],
+    "answers": [
+      {
+        "question": "Tell us about yourself.",
+        "answer": "I study computer science at North Carolina State University and lead weekly Java labs as a teaching assistant.",
+        "category": "about_me",
+        "tags": []
+      },
+      {
+        "question": "Describe a project from your internship.",
+        "answer": "At Pine Street Labs, I built a TypeScript dashboard that displays queue depth, retries, and failed jobs.",
+        "category": "experience",
+        "tags": []
+      },
+      {
+        "question": "What testing experience do you have?",
+        "answer": "I wrote integration tests for duplicate queue messages, retry exhaustion, and partial failures.",
+        "category": "experience",
+        "tags": []
+      },
+      {
+        "question": "What programming languages have you used?",
+        "answer": "My skills include TypeScript, JavaScript, Java, Python, and SQL.",
+        "category": "skills",
+        "tags": []
+      }
+    ]
+  }
+}

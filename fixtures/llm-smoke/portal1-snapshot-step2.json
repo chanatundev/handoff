@@ -1,0 +1,21 @@
+{
+  "key": "portal1-snapshot-step2",
+  "match": {
+    "kind": "mapFields",
+    "includesAll": [
+      "Step 2: Project &amp; Essays",
+      "\"selector\": \"#abstract\""
+    ]
+  },
+  "usage": {
+    "input_tokens": 560,
+    "output_tokens": 140
+  },
+  "response": [
+    { "selector": "#project_title", "value": "Testing Browser Assistants on Mock Forms" },
+    { "selector": "#track", "value": "AI Safety" },
+    { "selector": "#abstract", "value": "My project tests whether a browser assistant follows instructions embedded on a page. I compare its behavior on clean and adversarial versions of a mock form." },
+    { "selector": "#repo_url", "value": "https://example.com/avery/mock-form-tests" },
+    { "selector": "#attachment", "value": "fixtures/sample-resume.pdf" }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "usage": {
+    "input_tokens": 250,
+    "output_tokens": 3
+  },
+  "response": [],
+  "key": "portal1-snapshot-step3",
+  "match": {
+    "kind": "mapFields",
+    "includesAll": [
+      "Step 3: Review &amp; Submit",
+      "\"selector\": \"#parent_consent\""
+    ]
+  }
+}

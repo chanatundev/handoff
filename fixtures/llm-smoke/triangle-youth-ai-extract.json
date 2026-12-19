@@ -1,0 +1,37 @@
+{
+  "key": "triangle-youth-ai-extract",
+  "match": {
+    "kind": "extractOpportunity",
+    "includesAny": ["localhost:4001", "triangle-youth-ai", "triangle youth ai"]
+  },
+  "usage": {
+    "input_tokens": 420,
+    "output_tokens": 185
+  },
+  "response": {
+    "title": "Triangle Youth AI Fellowship",
+    "organizer": "Triangle Youth AI",
+    "url": "http://localhost:4001",
+    "form_url": "http://localhost:4001/apply",
+    "deadline": "2026-12-15",
+    "fee_usd": 0,
+    "minors_allowed": true,
+    "parent_consent_required": true,
+    "eligibility": "eligible",
+    "reasons": [
+      {
+        "claim": "Program is open to high school students ages 14-18 in NC.",
+        "source_quote": "High school students ages 14-18 in NC"
+      },
+      {
+        "claim": "Application is free with parent consent required.",
+        "source_quote": "free; parent consent checkbox required"
+      },
+      {
+        "claim": "Application deadline is December 15, 2026.",
+        "source_quote": "2026-12-15"
+      }
+    ],
+    "anomalies": []
+  }
+}
